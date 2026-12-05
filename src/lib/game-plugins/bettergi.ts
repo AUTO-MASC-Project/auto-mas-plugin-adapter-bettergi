@@ -51,7 +51,14 @@ export async function betterGiLaunch(config: Input, account: Input) {
   return { command, cwd, args: ['startOneDragon', profile], logs: { ...logs, success: /一条龙和配置组任务结束/u } }
 }
 
-export const bettergi: AdapterSpec = {
+function betterGiAccountTags(config: Input, account: Input) {
+  const groups = textList(account.groups)
+  if (groups.length) return groups.map(name => ({ text: `配置组：${name}`, tone: 'primary' as const }))
+  const profile = optionalText(account, 'profile') || optionalText(config, 'profile')
+  return profile ? [{ text: `一条龙：${profile}`, tone: 'primary' as const }] : []
+}
+
+export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags } = {
   id: 'bettergi', title: '原神 · BetterGI 原生一条龙', group: '游戏专项', supports: windowsOnly,
   description: '调用 BetterGI 0.45.3 以上的命名一条龙入口。请在 BetterGI 中设置任务及结束后退出。',
   scriptFields: [executableField('BetterGI.exe'), profileOption('profile', '默认一条龙配置名称', 'bettergi.profiles', 'command', true)],
@@ -60,6 +67,7 @@ export const bettergi: AdapterSpec = {
     { key: 'groups', kind: 'multiselect', label: '配置组（可选）', source: 'bettergi.groups', sourceBy: 'scriptId',
       hint: '依照列表顺序交给支持 --startGroups 的 BetterGI。留空时运行一条龙配置。' },
   ],
+  accountTags: betterGiAccountTags,
   prepare: async input => {
     const paths = await betterGiProgram(input)
     const config = { ...paths, profile: requiredText(input, 'profile', '一条龙配置名称') }
