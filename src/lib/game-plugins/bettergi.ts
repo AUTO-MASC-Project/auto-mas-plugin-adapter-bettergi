@@ -1,8 +1,8 @@
 import { join } from 'node:path'
 import { textList, type AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
-import type { Input } from '@auto-mas/plugin-sdk/server/ui'
+import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { configName, executableField, existingPath, nativeAdapter, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
-import { readNativeConfigurationFile } from '../../shared/game-plugins/native-config.ts'
+import { nativeConfigurationComponents, readNativeConfigurationFile } from '../../shared/game-plugins/native-config.ts'
 import { profileOption, profilesIn } from '../../shared/game-plugins/profile-options.ts'
 
 const betterGiProgram = (input: Input) => prepareExecutable(input, 'BetterGI.exe', ['bettergi.exe'])
@@ -32,6 +32,12 @@ export async function betterGiGroups(input: Input) {
   return groupOptions((await betterGiProgram(input)).installRoot)
 }
 
+export async function betterGiNativeConfiguration(config: Input, input: Input) {
+  const { command, installRoot: root } = await betterGiProgram(config)
+  const name = configName(optionalText(input, 'profile') || optionalText(config, 'profile'), '一条龙配置')
+  return { command, root, directory: profilesDirectory(root), file: `${name}.json` }
+}
+
 export async function betterGiLaunch(config: Input, account: Input) {
   const command = requiredText(config, 'command', 'BetterGI.exe')
   const cwd = requiredText(config, 'installRoot', 'BetterGI 安装目录')
@@ -58,9 +64,11 @@ function betterGiAccountTags(config: Input, account: Input) {
   return profile ? [{ text: `一条龙：${profile}`, tone: 'primary' as const }] : []
 }
 
+const nativeProfileField = profileOption('profile', '一条龙档案', 'bettergi.profiles', 'scriptId', true)
+
 export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags } = {
   id: 'bettergi', title: '原神 · BetterGI 原生一条龙', group: '游戏专项', supports: windowsOnly,
-  description: '调用 BetterGI 0.45.3 以上的命名一条龙入口。请在 BetterGI 中设置任务及结束后退出。',
+  description: '调用 BetterGI 0.45.3 以上的命名一条龙入口，并管理一条龙档案及配置组。',
   scriptFields: [executableField('BetterGI.exe'), profileOption('profile', '默认一条龙配置名称', 'bettergi.profiles', 'command', true)],
   accountFields: [
     profileOption('profile', '一条龙配置名称覆盖（可选）', 'bettergi.profiles', 'scriptId'),
@@ -68,6 +76,27 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
       hint: '依照列表顺序交给支持 --startGroups 的 BetterGI。留空时运行一条龙配置。' },
   ],
   accountTags: betterGiAccountTags,
+  detailComponents: script => {
+    const initial = { profile: optionalText(script.adapterConfig as Input ?? {}, 'profile') }
+    const queueEditor: Component = {
+      type: 'form', title: '编辑 BetterGI 一条龙队列', action: 'bettergi.native.edit', fixed: { scriptId: script.id }, initial,
+      fields: [
+        nativeProfileField,
+        { key: 'queue', label: '任务顺序和状态', kind: 'bettergi-queue', sourceBy: 'profile', required: true },
+        { key: 'confirmed', label: '确认写入所选档案，所有使用此档案的账号都会采用新队列', kind: 'boolean' },
+      ],
+      submitLabel: '保存一条龙队列', result: true,
+    }
+    const native = nativeConfigurationComponents('bettergi', script).map(widget => {
+      if (widget.action === 'bettergi.native.backup') return { ...widget, initial, fields: [nativeProfileField] }
+      if (widget.action === 'bettergi.native.restore') return {
+        ...widget, initial, fields: [nativeProfileField, ...widget.fields!.map(field => field.key === 'backupId'
+          ? { ...field, sourceBy: 'profile', sourceInputs: ['scriptId'] } : field)],
+      }
+      return widget
+    })
+    return [queueEditor, ...native]
+  },
   prepare: async input => {
     const paths = await betterGiProgram(input)
     const config = { ...paths, profile: requiredText(input, 'profile', '一条龙配置名称') }
