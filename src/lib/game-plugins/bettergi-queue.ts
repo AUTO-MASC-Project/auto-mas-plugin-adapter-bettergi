@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { applyEdits, modify } from 'jsonc-parser'
+import { applyEdits, findNodeAtLocation, modify, parseTree } from 'jsonc-parser'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 
 type Setting = { label: string; kind: 'text'; options?: string[] } | { label: string; kind: 'boolean' }
@@ -31,23 +31,36 @@ function object(value: unknown): Input {
   return value as Input
 }
 
-export function readBetterGiQueue(contents: string, file: string) {
+function queueDocument(contents: string, file: string) {
   const revision = createHash('sha256').update(file).update('\0').update(contents).digest('hex')
-  const config = object(JSON.parse(contents.replace(/^\uFEFF/u, '')))
-  const order: unknown = config.TaskOrder
-  const definitions = object(config.TaskDefinitions)
+  const body = contents.replace(/^\uFEFF/u, '')
+  const config = object(JSON.parse(body))
+  const definitions = config.TaskDefinitions == null ? {} : object(config.TaskDefinitions)
+  const named = Object.keys(definitions).length === 0
+  const order = config.TaskOrder ?? []
+  if (!Array.isArray(order)) throw new Error('BetterGI 一条龙任务顺序格式无效')
   const enabled = object(config.TaskEnabledList)
-  if (!Array.isArray(order) || new Set(order).size !== order.length || order.length > 500
-    || !order.every(id => typeof id === 'string' && id.length > 0 && id.length <= 100 && Object.hasOwn(definitions, id)
-      && typeof definitions[id] === 'string' && (!Object.hasOwn(enabled, id) || typeof enabled[id] === 'boolean'))) {
+  const tree = order.length ? undefined : parseTree(body)
+  const enabledNode = tree && findNodeAtLocation(tree, ['TaskEnabledList'])
+  // Older BetterGI versions use JSON property order. Object.keys would reorder numeric task names.
+  const keys: unknown[] = order.length ? order : enabledNode?.children?.map(property => property.children?.[0].value) ?? []
+  if (new Set(keys).size !== keys.length || keys.length > 500
+    || !keys.every((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 100
+      && (named ? typeof enabled[id] === 'boolean' && Object.hasOwn(enabled, id)
+        : Object.hasOwn(definitions, id) && typeof definitions[id] === 'string'
+          && (!Object.hasOwn(enabled, id) || typeof enabled[id] === 'boolean')))) {
     throw new Error('BetterGI 一条龙任务队列格式无效')
   }
-  return {
-    revision,
-    tasks: order.map((id: string) => ({ id, name: definitions[id] as string, enabled: ownEnabled(enabled, id) })),
+  const snapshot = {
+    revision, tasks: keys.map(id => ({ id, name: named ? id : definitions[id] as string, enabled: ownEnabled(enabled, id) })),
     settings: Object.entries(settings).flatMap(([key, field]) => validSetting(field, config[key])
       ? [{ key, ...field, value: config[key] as string | boolean | number }] : []),
   }
+  return { snapshot, orderedMap: named ? enabledNode : undefined }
+}
+
+export function readBetterGiQueue(contents: string, file: string) {
+  return queueDocument(contents, file).snapshot
 }
 
 function ownEnabled(enabled: Input, id: string) {
@@ -63,7 +76,7 @@ function validSetting(field: Setting, value: unknown) {
 }
 
 export function updateBetterGiQueue(contents: string, input: Input, file: string) {
-  const { revision, tasks, settings: currentSettings } = readBetterGiQueue(contents, file)
+  const { snapshot: { revision, tasks, settings: currentSettings }, orderedMap } = queueDocument(contents, file)
   if (typeof input.queue !== 'string' || input.queue.length > 100_000) throw new Error('请选择并调整一条龙任务')
   const draft = object(JSON.parse(input.queue))
   if (draft.revision !== revision) throw new Error('一条龙档案已变更，请刷新队列后再保存')
@@ -79,12 +92,16 @@ export function updateBetterGiQueue(contents: string, input: Input, file: string
   if (new Set(requested.map(task => task.id)).size !== known.size) throw new Error('一条龙任务重复')
   const bom = contents.startsWith('\uFEFF') ? '\uFEFF' : ''
   let updated = contents.slice(bom.length)
-  if (requested.some((task, index) => task.id !== tasks[index].id)) {
-    updated = applyEdits(updated, modify(updated, ['TaskOrder'], requested.map(task => task.id), {}))
-  }
-  for (const task of requested) {
-    if (task.enabled !== known.get(task.id)?.enabled) {
-      updated = applyEdits(updated, modify(updated, ['TaskEnabledList', task.id], task.enabled, {}))
+  const moved = requested.some((task, index) => task.id !== tasks[index].id)
+  if (moved && orderedMap) {
+    const map = `{${requested.map(({ id, enabled }) => `${JSON.stringify(id)}: ${enabled}`).join(', ')}}`
+    updated = updated.slice(0, orderedMap.offset) + map + updated.slice(orderedMap.offset + orderedMap.length)
+  } else {
+    if (moved) updated = applyEdits(updated, modify(updated, ['TaskOrder'], requested.map(task => task.id), {}))
+    for (const task of requested) {
+      if (task.enabled !== known.get(task.id)?.enabled) {
+        updated = applyEdits(updated, modify(updated, ['TaskEnabledList', task.id], task.enabled, {}))
+      }
     }
   }
   if (draft.patch !== undefined) {
