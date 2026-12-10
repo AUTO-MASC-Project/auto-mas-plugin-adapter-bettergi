@@ -26,17 +26,58 @@ export function mount(element, initialContext) {
   const list = document.createElement('ol')
   list.style.cssText = 'padding-inline-start: 26px; margin: 6px 0;'
   const refresh = button('刷新任务队列', () => void load())
+  const settingPanel = document.createElement('details')
+  const settingTitle = document.createElement('summary')
+  settingTitle.textContent = '一条龙任务设置'
+  const settingFields = document.createElement('div')
+  settingFields.style.cssText = 'display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px;'
+  settingPanel.append(settingTitle, settingFields)
   const status = document.createElement('div')
   status.setAttribute('role', 'status')
-  element.append(list, refresh, status)
+  element.append(list, settingPanel, refresh, status)
 
   let context = initialContext
   let snapshot
   let request
+  let settings = []
 
   function updateDraft() {
+    if (settings.some(({ input }) => !input.validity.valid)) {
+      context.onChange('')
+      return
+    }
+    const patch = Object.fromEntries(settings.flatMap(({ field, input }) => {
+      const value = field.kind === 'boolean' ? input.checked : field.kind === 'number' ? input.valueAsNumber : input.value
+      return field.value === value ? [] : [[field.key, value]]
+    }))
     const tasks = snapshot.tasks.map(({ id, enabled }) => ({ id, enabled }))
-    context.onChange(JSON.stringify({ revision: snapshot.revision, tasks }))
+    context.onChange(JSON.stringify({ revision: snapshot.revision, tasks, ...(Object.keys(patch).length ? { patch } : {}) }))
+  }
+
+  function renderSettings() {
+    settings = (snapshot?.settings ?? []).map(field => {
+      const label = document.createElement('label')
+      label.textContent = field.label
+      const input = document.createElement(field.options ? 'select' : 'input')
+      if (field.options) input.replaceChildren(...field.options.map(value => new Option(value, value)))
+      else input.type = field.kind === 'boolean' ? 'checkbox' : field.kind
+      if (field.kind === 'boolean') input.checked = field.value
+      else {
+        input.value = String(field.value)
+        input.style.cssText = 'width: 100%; color: var(--el-text-color-primary); background: var(--el-bg-color); border: 1px solid var(--el-border-color); border-radius: var(--el-border-radius-base);'
+      }
+      if (field.kind === 'number') {
+        input.required = true
+        input.min = String(field.min)
+        input.max = String(field.max ?? 2147483647)
+      }
+      if (field.kind === 'text' && !field.options) input.maxLength = 160
+      input.oninput = updateDraft
+      label.append(input)
+      return { field, label, input }
+    })
+    settingFields.replaceChildren(...settings.map(({ label }) => label))
+    settingPanel.hidden = settings.length === 0
   }
 
   function render() {
@@ -76,6 +117,7 @@ export function mount(element, initialContext) {
     context.onChange('')
     snapshot = undefined
     render()
+    renderSettings()
     refresh.disabled = !context.scriptId || !context.inputs?.profile
     if (refresh.disabled) {
       status.textContent = '请选择一条龙档案'
@@ -91,6 +133,7 @@ export function mount(element, initialContext) {
       snapshot = result
       status.textContent = snapshot.tasks.length ? '' : '此档案没有任务'
       render()
+      renderSettings()
     } catch (error) {
       if (!controller.signal.aborted) status.textContent = error.message
     } finally {

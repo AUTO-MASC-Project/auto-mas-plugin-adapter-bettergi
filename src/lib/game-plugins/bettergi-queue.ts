@@ -2,6 +2,30 @@ import { createHash } from 'node:crypto'
 import { applyEdits, modify } from 'jsonc-parser'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 
+type Setting = { label: string; kind: 'text'; options?: string[] } | { label: string; kind: 'boolean' }
+  | { label: string; kind: 'number'; min: number; max?: number }
+const craftingRegions = ['枫丹', '稻妻', '璃月', '蒙德']
+const settings: Record<string, Setting> = {
+  CraftingBenchCountry: { label: '合成台地区', kind: 'text', options: craftingRegions },
+  AdventurersGuildCountry: { label: '冒险家协会地区', kind: 'text', options: ['挪德卡莱', ...craftingRegions] },
+  DailyRewardPartyName: { label: '每日奖励队伍', kind: 'text' },
+  DomainName: { label: '秘境名称', kind: 'text' },
+  PartyName: { label: '秘境队伍', kind: 'text' },
+  MinResinToKeep: { label: '保留原粹树脂', kind: 'number', min: 0, max: 200 },
+  WeeklyDomainEnabled: { label: '启用每周秘境配置', kind: 'boolean' },
+  AutoBossName: { label: '首领名称', kind: 'text' },
+  AutoBossTeamName: { label: '首领讨伐队伍', kind: 'text' },
+  AutoBossStrategyName: { label: '首领讨伐策略', kind: 'text' },
+  AutoBossSpecifyRunCount: { label: '指定首领讨伐次数', kind: 'boolean' },
+  AutoBossRunCount: { label: '首领讨伐次数', kind: 'number', min: 1 },
+  AutoBossUseTransientResin: { label: '首领讨伐使用须臾树脂', kind: 'boolean' },
+  AutoBossUseFragileResin: { label: '首领讨伐使用脆弱树脂', kind: 'boolean' },
+  AutoBossReviveRetryCount: { label: '首领讨伐复活重试次数', kind: 'number', min: 0 },
+  AutoBossReturnToStatueAfterEachRound: { label: '每轮首领讨伐后返回神像', kind: 'boolean' },
+  AutoBossRewardRecognitionEnabled: { label: '启用首领奖励识别', kind: 'boolean' },
+  AutoBossTimeout: { label: '首领讨伐超时（秒）', kind: 'number', min: 1 },
+}
+
 function object(value: unknown): Input {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('BetterGI 一条龙档案格式无效')
   return value as Input
@@ -18,15 +42,28 @@ export function readBetterGiQueue(contents: string, file: string) {
       && typeof definitions[id] === 'string' && (!Object.hasOwn(enabled, id) || typeof enabled[id] === 'boolean'))) {
     throw new Error('BetterGI 一条龙任务队列格式无效')
   }
-  return { revision, tasks: order.map((id: string) => ({ id, name: definitions[id] as string, enabled: ownEnabled(enabled, id) })) }
+  return {
+    revision,
+    tasks: order.map((id: string) => ({ id, name: definitions[id] as string, enabled: ownEnabled(enabled, id) })),
+    settings: Object.entries(settings).flatMap(([key, field]) => validSetting(field, config[key])
+      ? [{ key, ...field, value: config[key] as string | boolean | number }] : []),
+  }
 }
 
 function ownEnabled(enabled: Input, id: string) {
   return !Object.hasOwn(enabled, id) || enabled[id] === true
 }
 
+function validSetting(field: Setting, value: unknown) {
+  if (field.kind === 'text') return typeof value === 'string' && value.length <= 160 && !/[\u0000-\u001f]/u.test(value)
+    && (!field.options || field.options.includes(value))
+  if (field.kind === 'boolean') return typeof value === 'boolean'
+  return typeof value === 'number' && Number.isInteger(value) && value >= field.min
+    && value <= (field.max ?? 2_147_483_647)
+}
+
 export function updateBetterGiQueue(contents: string, input: Input, file: string) {
-  const { revision, tasks } = readBetterGiQueue(contents, file)
+  const { revision, tasks, settings: currentSettings } = readBetterGiQueue(contents, file)
   if (typeof input.queue !== 'string' || input.queue.length > 100_000) throw new Error('请选择并调整一条龙任务')
   const draft = object(JSON.parse(input.queue))
   if (draft.revision !== revision) throw new Error('一条龙档案已变更，请刷新队列后再保存')
@@ -48,6 +85,14 @@ export function updateBetterGiQueue(contents: string, input: Input, file: string
   for (const task of requested) {
     if (task.enabled !== known.get(task.id)?.enabled) {
       updated = applyEdits(updated, modify(updated, ['TaskEnabledList', task.id], task.enabled, {}))
+    }
+  }
+  if (draft.patch !== undefined) {
+    const knownSettings = new Map(currentSettings.map(field => [field.key, field]))
+    for (const [key, value] of Object.entries(object(draft.patch))) {
+      const field = knownSettings.get(key)
+      if (!field || !validSetting(field, value)) throw new Error('BetterGI 一条龙设置或数值无效')
+      if (value !== field.value) updated = applyEdits(updated, modify(updated, [key], value, {}))
     }
   }
   return bom + updated
