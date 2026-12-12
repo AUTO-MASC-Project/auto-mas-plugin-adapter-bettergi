@@ -4,7 +4,7 @@ import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { configName, executableField, existingPath, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { nativeConfigurationComponents, readNativeConfigurationFile } from '../../shared/game-plugins/native-config.ts'
 import { profileOption, profilesIn } from '../../shared/game-plugins/profile-options.ts'
-import { accountBattleFields, accountSwitchFields, builtinTasks, prepareBetterGiAccount, servers } from './bettergi-account.ts'
+import { accountBattleFields, accountSections, accountSwitchFields, builtinTasks, prepareBetterGiAccount, servers } from './bettergi-account.ts'
 import { betterGiObserver } from './bettergi-report.ts'
 import { betterGiRunner } from './bettergi-run.ts'
 
@@ -117,11 +117,12 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
   scriptFields: [executableField('BetterGI.exe'), profileOption('profile', '默认一条龙配置名称', 'bettergi.profiles', 'command', true),
     { key: 'closeGame', label: '任务结束后关闭游戏', kind: 'boolean', default: true, hint: '运行结束或失败后结束原神进程，不论该进程由谁启动。' }],
   accountFields: [
-    profileOption('profile', '一条龙配置名称覆盖（可选）', 'bettergi.profiles', 'scriptId'),
-    { key: 'groups', kind: 'multiselect', label: '配置组（可选）', source: 'bettergi.groups', sourceBy: 'scriptId',
-      hint: '依照列表顺序交给支持 --startGroups 的 BetterGI。留空时运行一条龙配置。' },
+    { ...profileOption('profile', '一条龙档案', 'bettergi.profiles', 'scriptId'), section: '运行内容', hint: '留空使用托管配置的默认档案。' },
+    { key: 'groups', kind: 'multiselect', label: '配置组', section: '运行内容', source: 'bettergi.groups', sourceBy: 'scriptId',
+      hint: '按列表顺序交给支持 --startGroups 的 BetterGI。填写后不运行一条龙档案。' },
     ...accountSwitchFields, ...accountBattleFields,
   ],
+  accountSections,
   prepareAccount: async (_script, input, previous) => prepareBetterGiAccount(input, previous),
   accountTags: betterGiAccountTags,
   detailComponents: script => {

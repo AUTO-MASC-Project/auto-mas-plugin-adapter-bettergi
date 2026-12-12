@@ -13,133 +13,112 @@ async function readQueue(input, signal) {
   return result.data
 }
 
-function button(label, onclick) {
-  const element = document.createElement('button')
-  element.type = 'button'
-  element.className = 'el-button'
-  element.textContent = label
-  element.onclick = onclick
-  return element
+const sectionOrder = ['日常奖励', '秘境', '首领讨伐']
+const sectionHints = {
+  日常奖励: '合成树脂、冒险家协会和每日奖励使用的地区与队伍。',
+  秘境: '自动秘境的目标、队伍和树脂保留。',
+  首领讨伐: '首领讨伐的目标、次数和树脂使用。',
 }
 
 export function mount(element, initialContext) {
-  const list = document.createElement('ol')
-  list.style.cssText = 'padding-inline-start: 26px; margin: 6px 0;'
-  const refresh = button('刷新任务队列', () => void load())
-  const settingPanel = document.createElement('details')
-  const settingTitle = document.createElement('summary')
-  settingTitle.textContent = '一条龙任务设置'
-  const settingFields = document.createElement('div')
-  settingFields.style.cssText = 'display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px;'
-  settingPanel.append(settingTitle, settingFields)
-  const status = document.createElement('div')
-  status.setAttribute('role', 'status')
-  element.append(list, settingPanel, refresh, status)
-
   let context = initialContext
   let snapshot
   let request
-  let settings = []
+  let tasks = []
+  let patch = {}
+  let invalid = false
+  let loading = false
+  let message = ''
 
-  function updateDraft() {
-    if (settings.some(({ input }) => !input.validity.valid)) {
-      context.onChange('')
-      return
-    }
-    const patch = Object.fromEntries(settings.flatMap(({ field, input }) => {
-      const value = field.kind === 'boolean' ? input.checked : field.kind === 'number' ? input.valueAsNumber : input.value
-      return field.value === value ? [] : [[field.key, value]]
-    }))
-    const tasks = snapshot.tasks.map(({ id, enabled }) => ({ id, enabled }))
-    context.onChange(JSON.stringify({ revision: snapshot.revision, tasks, ...(Object.keys(patch).length ? { patch } : {}) }))
+  // Hosts older than the field kit only get a notice, the adapter itself keeps working.
+  if (typeof context.render !== 'function') {
+    element.textContent = '请将 AUTO-MASC 更新到支持字段组件的版本后编辑一条龙队列。'
+    return { update(next) { context = next }, dispose() { element.replaceChildren() } }
   }
 
-  function renderSettings() {
-    settings = (snapshot?.settings ?? []).map(field => {
-      const label = document.createElement('label')
-      label.textContent = field.label
-      const input = document.createElement(field.options ? 'select' : 'input')
-      if (field.options) input.replaceChildren(...field.options.map(value => new Option(value, value)))
-      else input.type = field.kind === 'boolean' ? 'checkbox' : field.kind
-      if (field.kind === 'boolean') input.checked = field.value
-      else {
-        input.value = String(field.value)
-        input.style.cssText = 'width: 100%; color: var(--el-text-color-primary); background: var(--el-bg-color); border: 1px solid var(--el-border-color); border-radius: var(--el-border-radius-base);'
-      }
-      if (field.kind === 'number') {
-        input.required = true
-        input.min = String(field.min)
-        input.max = String(field.max ?? 2147483647)
-      }
-      if (field.kind === 'text' && !field.options) input.maxLength = 160
-      input.oninput = updateDraft
-      label.append(input)
-      return { field, label, input }
+  function emit() {
+    if (!snapshot || invalid) { context.onChange(''); return }
+    const changed = Object.keys(patch).length ? { patch } : {}
+    context.onChange(JSON.stringify({ revision: snapshot.revision, tasks: tasks.map(({ id, enabled }) => ({ id, enabled })), ...changed }))
+  }
+
+  function settingBlocks() {
+    const settings = snapshot?.settings ?? []
+    const sections = [...new Set([...sectionOrder, ...settings.map(field => field.section ?? '其他')])]
+    return sections.flatMap(section => {
+      const fields = settings.filter(field => (field.section ?? '其他') === section)
+      if (!fields.length) return []
+      return [{
+        type: 'fields', title: section, description: sectionHints[section], collapsed: section !== sectionOrder[0],
+        fields: fields.map(field => ({
+          key: field.key, label: field.label, kind: field.kind, options: field.options, hint: field.hint,
+          ...(field.kind === 'number' ? { min: field.min, max: field.max ?? 2147483647 } : {}),
+          ...(field.kind === 'text' && !field.options ? { maxLength: 160 } : {}),
+        })),
+        values: Object.fromEntries(fields.map(field => [field.key, patch[field.key] ?? field.value])),
+        onChange(values, valid) {
+          for (const field of fields) {
+            if (values[field.key] === field.value) delete patch[field.key]
+            else patch[field.key] = values[field.key]
+          }
+          invalid = !valid
+          emit()
+        },
+      }]
     })
-    settingFields.replaceChildren(...settings.map(({ label }) => label))
-    settingPanel.hidden = settings.length === 0
   }
 
   function render() {
-    list.replaceChildren()
-    for (const [index, task] of (snapshot?.tasks ?? []).entries()) {
-      const row = document.createElement('li')
-      row.style.marginBottom = '6px'
-      const label = document.createElement('label')
-      label.style.marginInlineEnd = '12px'
-      const enabled = document.createElement('input')
-      enabled.type = 'checkbox'
-      enabled.checked = task.enabled
-      enabled.onchange = () => { task.enabled = enabled.checked; updateDraft() }
-      label.append(enabled, document.createTextNode(` ${task.name}`))
-      function move(offset) {
-        const destination = index + offset
-        const tasks = snapshot.tasks
-        tasks[index] = tasks[destination]
-        tasks[destination] = task
-        updateDraft()
-        render()
-        list.children[destination].querySelector(offset < 0 ? 'button:first-of-type' : 'button:last-of-type')?.focus()
-      }
-      const up = button('上移', () => move(-1))
-      const down = button('下移', () => move(1))
-      up.disabled = index === 0
-      down.disabled = index === snapshot.tasks.length - 1
-      up.setAttribute('aria-label', `上移 ${task.name}`)
-      down.setAttribute('aria-label', `下移 ${task.name}`)
-      row.append(label, up, down)
-      list.append(row)
+    const refreshable = Boolean(context.scriptId && context.inputs?.profile)
+    const blocks = []
+    if (message) blocks.push({ type: 'notice', text: message, tone: snapshot || loading ? 'info' : 'warning' })
+    if (snapshot?.tasks.length) {
+      blocks.push({
+        type: 'task-list', description: '拖动或用箭头调整顺序，关闭的任务不会执行。',
+        items: tasks.map(task => ({ id: task.id, label: task.name, enabled: task.enabled })),
+        onChange(items) {
+          const byId = new Map(tasks.map(task => [task.id, task]))
+          tasks = items.map(item => ({ ...byId.get(item.id), enabled: item.enabled }))
+          emit()
+        },
+      })
     }
+    blocks.push(...settingBlocks())
+    blocks.push({ type: 'actions', items: [{ label: '重新读取档案', onClick: () => void load(), disabled: !refreshable || loading, loading }] })
+    context.render({ blocks })
   }
 
   async function load() {
     request?.abort()
     context.onChange('')
     snapshot = undefined
-    render()
-    renderSettings()
-    refresh.disabled = !context.scriptId || !context.inputs?.profile
-    if (refresh.disabled) {
-      status.textContent = '请选择一条龙档案'
+    tasks = []
+    patch = {}
+    invalid = false
+    if (!context.scriptId || !context.inputs?.profile) {
+      message = '请选择一条龙档案'
+      render()
       return
     }
     const controller = new AbortController()
     request = controller
-    refresh.disabled = true
-    status.textContent = '正在读取一条龙任务…'
+    loading = true
+    message = '正在读取一条龙任务…'
+    render()
     try {
       const result = await readQueue({ scriptId: context.scriptId, profile: context.inputs.profile }, controller.signal)
       if (controller.signal.aborted) return
       snapshot = result
-      status.textContent = snapshot.tasks.length ? '' : '此档案没有任务'
-      render()
-      renderSettings()
+      tasks = snapshot.tasks.map(task => ({ ...task }))
+      message = snapshot.tasks.length ? '' : '此档案没有任务'
     } catch (error) {
-      if (!controller.signal.aborted) status.textContent = error.message
+      if (controller.signal.aborted) return
+      message = error.message
     } finally {
-      if (request === controller && !controller.signal.aborted) {
+      if (request === controller) {
         request = undefined
-        refresh.disabled = false
+        loading = false
+        render()
       }
     }
   }
@@ -151,6 +130,6 @@ export function mount(element, initialContext) {
       context = next
       if (changed) void load()
     },
-    dispose() { request?.abort(); element.replaceChildren() },
+    dispose() { request?.abort(); context.render(undefined); element.replaceChildren() },
   }
 }

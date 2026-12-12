@@ -2,28 +2,28 @@ import { createHash } from 'node:crypto'
 import { applyEdits, findNodeAtLocation, modify, parseTree } from 'jsonc-parser'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 
-export type Setting = { label: string; kind: 'text'; options?: string[] } | { label: string; kind: 'boolean' }
-  | { label: string; kind: 'number'; min: number; max?: number }
+type Base = { label: string; section: '日常奖励' | '秘境' | '首领讨伐'; hint?: string }
+export type Setting = Base & ({ kind: 'text'; options?: string[] } | { kind: 'boolean' } | { kind: 'number'; min: number; max?: number })
 const craftingRegions = ['枫丹', '稻妻', '璃月', '蒙德']
 export const settings: Record<string, Setting> = {
-  CraftingBenchCountry: { label: '合成台地区', kind: 'text', options: craftingRegions },
-  AdventurersGuildCountry: { label: '冒险家协会地区', kind: 'text', options: ['挪德卡莱', ...craftingRegions] },
-  DailyRewardPartyName: { label: '每日奖励队伍', kind: 'text' },
-  DomainName: { label: '秘境名称', kind: 'text' },
-  PartyName: { label: '秘境队伍', kind: 'text' },
-  MinResinToKeep: { label: '保留原粹树脂', kind: 'number', min: 0, max: 200 },
-  WeeklyDomainEnabled: { label: '启用每周秘境配置', kind: 'boolean' },
-  AutoBossName: { label: '首领名称', kind: 'text' },
-  AutoBossTeamName: { label: '首领讨伐队伍', kind: 'text' },
-  AutoBossStrategyName: { label: '首领讨伐策略', kind: 'text' },
-  AutoBossSpecifyRunCount: { label: '指定首领讨伐次数', kind: 'boolean' },
-  AutoBossRunCount: { label: '首领讨伐次数', kind: 'number', min: 1 },
-  AutoBossUseTransientResin: { label: '首领讨伐使用须臾树脂', kind: 'boolean' },
-  AutoBossUseFragileResin: { label: '首领讨伐使用脆弱树脂', kind: 'boolean' },
-  AutoBossReviveRetryCount: { label: '首领讨伐复活重试次数', kind: 'number', min: 0 },
-  AutoBossReturnToStatueAfterEachRound: { label: '每轮首领讨伐后返回神像', kind: 'boolean' },
-  AutoBossRewardRecognitionEnabled: { label: '启用首领奖励识别', kind: 'boolean' },
-  AutoBossTimeout: { label: '首领讨伐超时（秒）', kind: 'number', min: 1 },
+  CraftingBenchCountry: { label: '合成台地区', section: '日常奖励', kind: 'text', options: craftingRegions },
+  AdventurersGuildCountry: { label: '冒险家协会地区', section: '日常奖励', kind: 'text', options: ['挪德卡莱', ...craftingRegions] },
+  DailyRewardPartyName: { label: '每日奖励队伍', section: '日常奖励', kind: 'text', hint: '留空使用当前队伍。' },
+  DomainName: { label: '秘境名称', section: '秘境', kind: 'text' },
+  PartyName: { label: '秘境队伍', section: '秘境', kind: 'text', hint: '留空使用当前队伍。' },
+  MinResinToKeep: { label: '保留原粹树脂', section: '秘境', kind: 'number', min: 0, max: 200 },
+  WeeklyDomainEnabled: { label: '启用每周秘境配置', section: '秘境', kind: 'boolean' },
+  AutoBossName: { label: '首领名称', section: '首领讨伐', kind: 'text' },
+  AutoBossTeamName: { label: '首领讨伐队伍', section: '首领讨伐', kind: 'text' },
+  AutoBossStrategyName: { label: '首领讨伐策略', section: '首领讨伐', kind: 'text' },
+  AutoBossSpecifyRunCount: { label: '指定首领讨伐次数', section: '首领讨伐', kind: 'boolean' },
+  AutoBossRunCount: { label: '首领讨伐次数', section: '首领讨伐', kind: 'number', min: 1 },
+  AutoBossUseTransientResin: { label: '使用须臾树脂', section: '首领讨伐', kind: 'boolean' },
+  AutoBossUseFragileResin: { label: '使用脆弱树脂', section: '首领讨伐', kind: 'boolean' },
+  AutoBossReviveRetryCount: { label: '复活重试次数', section: '首领讨伐', kind: 'number', min: 0 },
+  AutoBossReturnToStatueAfterEachRound: { label: '每轮后返回神像', section: '首领讨伐', kind: 'boolean' },
+  AutoBossRewardRecognitionEnabled: { label: '启用首领奖励识别', section: '首领讨伐', kind: 'boolean' },
+  AutoBossTimeout: { label: '讨伐超时（秒）', section: '首领讨伐', kind: 'number', min: 1 },
 }
 
 function object(value: unknown): Input {

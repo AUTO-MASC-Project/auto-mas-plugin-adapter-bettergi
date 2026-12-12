@@ -2,7 +2,7 @@ import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { applyEdits, modify, parse } from 'jsonc-parser'
 import { CredentialVault, type EncryptedCredential } from '@auto-mas/plugin-sdk/server/community/vault'
-import type { Field, Input } from '@auto-mas/plugin-sdk/server/ui'
+import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { optionalText } from '../../shared/game-plugins/native.ts'
 import { settings as oneDragonSettings } from './bettergi-queue.ts'
 
@@ -40,40 +40,53 @@ export const overrideFieldKey = (key: string) => commonOverrides.includes(key as
   ? key.charAt(0).toLowerCase() + key.slice(1) : `od_${key}`
 
 const unset = { label: '不覆盖', value: '' }
+export const credentialsSection = '登录凭证'
+const teamSection = '队伍与策略覆盖'
+const overrideSection = (section: string) => `一条龙覆盖 · ${section}`
+const taskSection = '任务调整'
+const executionSection = '战斗执行层'
 function overrideFields(): Field[] {
   const common: Field[] = [
-    { key: overrideFieldKey('DailyRewardPartyName'), label: '每日奖励队伍', hint: '留空沿用所选一条龙档案的设置。以下带“不覆盖”的项都只作用于本账号，不会改动共享档案。' },
-    { key: overrideFieldKey('PartyName'), label: '通用战斗队伍', hint: '同时用于秘境、地脉花、幽境危战和首领讨伐。' },
-    { key: overrideFieldKey('AutoBossStrategyName'), label: '通用战斗策略' },
+    { key: overrideFieldKey('DailyRewardPartyName'), label: '每日奖励队伍', section: teamSection },
+    { key: overrideFieldKey('PartyName'), label: '通用战斗队伍', section: teamSection, hint: '同时用于秘境、地脉花、幽境危战和首领讨伐。' },
+    { key: overrideFieldKey('AutoBossStrategyName'), label: '通用战斗策略', section: teamSection },
   ]
   const rest = Object.entries(oneDragonSettings).filter(([key]) => !commonOverrides.includes(key as never)).map(([key, setting]): Field => {
-    const label = `${setting.label}（本账号）`
-    const key_ = overrideFieldKey(key)
-    if (setting.kind === 'boolean') return { key: key_, label, kind: 'select', options: [unset, { label: '开启', value: 'true' }, { label: '关闭', value: 'false' }] }
-    if (setting.kind === 'number') return { key: key_, label, kind: 'number', hint: '留空不覆盖' }
-    if (setting.options) return { key: key_, label, kind: 'select', options: [unset, ...setting.options.map(value => ({ label: value, value }))] }
-    return { key: key_, label }
+    const base = { key: overrideFieldKey(key), label: setting.label, section: overrideSection(setting.section) }
+    if (setting.kind === 'boolean') return { ...base, kind: 'select', options: [unset, { label: '开启', value: 'true' }, { label: '关闭', value: 'false' }] }
+    if (setting.kind === 'number') return { ...base, kind: 'number', hint: '留空不覆盖' }
+    if (setting.options) return { ...base, kind: 'select', options: [unset, ...setting.options.map(value => ({ label: value, value }))] }
+    return base
   })
   return [...common, ...rest]
 }
 
 export const accountSwitchFields: Field[] = [
-  { key: 'gameAccount', label: '游戏账号', kind: 'password', hint: '用于切换账号的手机号、邮箱或B站用户名；已保存的内容不会回显，留空表示保持不变。留空且从未设置则不切换账号。' },
-  { key: 'gamePassword', label: '游戏密码', kind: 'password', hint: '填写后使用“账号+密码+OCR”方式登录；留空则按下拉列表选择账号。已保存的内容不会回显。' },
-  { key: 'clearCredentials', label: '清除已保存的账号和密码', kind: 'boolean' },
+  { key: 'gameAccount', label: '游戏账号', kind: 'password', hint: '手机号、邮箱或B站用户名。已保存的内容不会回显，留空保持不变；从未设置时不切换账号。' },
+  { key: 'gamePassword', label: '游戏密码', kind: 'password', hint: '填写后用“账号+密码+OCR”登录，留空则按下拉列表选择账号。' },
   { key: 'server', label: '游戏服务器', kind: 'select', default: '官服', options: servers.map(value => ({ label: value, value })), hint: 'B服强制使用“B服切换另一个账号匹配+键鼠”方式。' },
-  { key: 'uid', label: 'UID', hint: '切换账号脚本用它确认当前账号，留空则不校验。' },
-  { key: 'gamePath', label: '游戏客户端路径（账号级）', kind: 'hostpath', hint: '留空使用 BetterGI 全局配置的路径。混服账号可分别指定官服、B服或国际服客户端；本插件先启动该客户端，不改动 BetterGI 全局配置。' },
-]
+  { key: 'uid', label: 'UID', hint: '切换账号后用它确认当前账号，留空则不校验。' },
+  { key: 'gamePath', label: '游戏客户端路径', kind: 'hostpath', hint: '留空使用 BetterGI 全局配置的路径。混服账号可分别指定官服、B服或国际服客户端，不改动 BetterGI 全局配置。' },
+  { key: 'clearCredentials', label: '清除已保存的账号和密码', kind: 'boolean' },
+].map(field => ({ ...field, section: credentialsSection }))
 
 export const accountBattleFields: Field[] = [
-  { key: 'dropStatistics', label: '统计掉落', kind: 'boolean', default: true, hint: '开启秘境和首领讨伐的奖励识别（运行期间临时生效），并在运行结果中汇总掉落。' },
-  { key: 'disabledTasks', label: '本账号跳过的内置任务', kind: 'multiselect', options: builtinTasks.map(value => ({ label: value, value })), hint: '在所选一条龙档案的基础上，为本账号关闭这些任务；不会改动共享档案。' },
+  { key: 'disabledTasks', label: '本账号跳过的内置任务', kind: 'multiselect', ordered: false, section: taskSection, options: builtinTasks.map(value => ({ label: value, value })), hint: '在所选一条龙档案的基础上为本账号关闭这些任务，不会改动共享档案。' },
+  { key: 'dropStatistics', label: '统计掉落', kind: 'boolean', default: true, section: taskSection, hint: '运行期间临时开启秘境和首领讨伐的奖励识别，并在运行结果中汇总掉落。' },
   ...overrideFields(),
-  { key: 'useExecutionLayer', label: '启用战斗执行层', kind: 'boolean', default: true, hint: '填写了下方执行计划时，战斗四项（秘境、地脉花、幽境危战、首领讨伐）按计划由执行层单独运行，一条龙只运行其余任务。' },
-  { key: 'plan', label: '执行计划（JSON）', kind: 'textarea', hint: '格式 {"version":1,"steps":[{"name":"自动秘境","enabled":true,"settings":{"domainName":"…","partyName":"…"}}]}。同一类型可用“自动秘境-副本A”命名多个实例。留空则不使用执行层。' },
-  { key: 'useTeams', label: '启用队伍配置表', kind: 'boolean', default: false },
-  { key: 'teams', label: '队伍配置表（JSON）', kind: 'textarea', hint: '[{"name":"队伍名","strategy":"策略名","enabled":true,"scenes":{"domain":[{"domain":"秘境名"}],"leyline":[{"country":"地区","type":"类型"}],"boss":[{"boss":"首领名"}]}}]。命中多个队伍时随机选一个，仅对执行计划中的秘境、地脉花、首领讨伐生效。' },
+  { key: 'useExecutionLayer', label: '启用战斗执行层', kind: 'boolean', default: true, section: executionSection, hint: '填写执行计划后，秘境、地脉花、幽境危战和首领讨伐按计划由执行层单独运行，一条龙只运行其余任务。' },
+  { key: 'useTeams', label: '启用队伍配置表', kind: 'boolean', default: false, section: executionSection },
+  { key: 'plan', label: '执行计划（JSON）', kind: 'textarea', section: executionSection, hint: '格式 {"version":1,"steps":[{"name":"自动秘境","enabled":true,"settings":{"domainName":"…","partyName":"…"}}]}。同一类型可用“自动秘境-副本A”命名多个实例。留空则不使用执行层。' },
+  { key: 'teams', label: '队伍配置表（JSON）', kind: 'textarea', section: executionSection, hint: '[{"name":"队伍名","strategy":"策略名","enabled":true,"scenes":{"domain":[{"domain":"秘境名"}],"leyline":[{"country":"地区","type":"类型"}],"boss":[{"boss":"首领名"}]}}]。命中多个队伍时随机选一个，仅对执行计划中的秘境、地脉花、首领讨伐生效。' },
+]
+
+export const accountSections: FormSection[] = [
+  { title: '运行内容', description: '这个账号运行的一条龙档案或配置组。' },
+  { title: credentialsSection, description: '切换到这个账号所需的信息。账号和密码加密保存，不会回显。' },
+  { title: taskSection, description: '只作用于本账号，不会改动共享的一条龙档案。' },
+  { title: teamSection, description: '留空沿用一条龙档案的设置。', collapsed: true },
+  ...['日常奖励', '秘境', '首领讨伐'].map(section => ({ title: overrideSection(section), description: '选择“不覆盖”或留空时沿用档案设置。', collapsed: true })),
+  { title: executionSection, description: '按 JSON 计划单独运行战斗任务，适合需要多套队伍的账号。', collapsed: true },
 ]
 
 const text = (value: unknown, label: string, max = 200) => {
