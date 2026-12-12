@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto'
 import { applyEdits, findNodeAtLocation, modify, parseTree } from 'jsonc-parser'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 
-type Setting = { label: string; kind: 'text'; options?: string[] } | { label: string; kind: 'boolean' }
+export type Setting = { label: string; kind: 'text'; options?: string[] } | { label: string; kind: 'boolean' }
   | { label: string; kind: 'number'; min: number; max?: number }
 const craftingRegions = ['枫丹', '稻妻', '璃月', '蒙德']
-const settings: Record<string, Setting> = {
+export const settings: Record<string, Setting> = {
   CraftingBenchCountry: { label: '合成台地区', kind: 'text', options: craftingRegions },
   AdventurersGuildCountry: { label: '冒险家协会地区', kind: 'text', options: ['挪德卡莱', ...craftingRegions] },
   DailyRewardPartyName: { label: '每日奖励队伍', kind: 'text' },
@@ -67,7 +67,7 @@ function ownEnabled(enabled: Input, id: string) {
   return !Object.hasOwn(enabled, id) || enabled[id] === true
 }
 
-function validSetting(field: Setting, value: unknown) {
+export function validSetting(field: Setting, value: unknown) {
   if (field.kind === 'text') return typeof value === 'string' && value.length <= 160 && !/[\u0000-\u001f]/u.test(value)
     && (!field.options || field.options.includes(value))
   if (field.kind === 'boolean') return typeof value === 'boolean'

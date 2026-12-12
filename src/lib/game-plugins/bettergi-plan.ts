@@ -1,0 +1,196 @@
+import { randomInt, randomUUID } from 'node:crypto'
+import { realpath, stat } from 'node:fs/promises'
+import { isAbsolute, join, relative, sep } from 'node:path'
+import type { Input } from '@auto-mas/plugin-sdk/server/ui'
+import { resourceJson } from './bettergi-account.ts'
+
+export const combatTasks = ['自动秘境', '自动地脉花', '自动幽境危战', '自动首领讨伐'] as const
+export type CombatTask = typeof combatTasks[number]
+export const executionGroup = 'MAS一条龙'
+export const executionScript = 'MASOneDragon'
+export const builtinStrategy = '根据队伍自动选择'
+const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+const resinKeys = ['specifyResinUse', 'originalResinUseCount', 'condensedResinUseCount', 'transientResinUseCount', 'fragileResinUseCount', 'resinPriorityList']
+const settingKeys: Record<CombatTask, ReadonlySet<string>> = {
+  自动秘境: new Set(['partyName', 'domainName', 'sundaySelectedValue', 'weeklyDomainEnabled', 'autoArtifactSalvage', 'maxArtifactStar',
+    'rewardRecognitionEnabled', ...resinKeys, 'combatStrategyPath', 'domainRoundNum', 'weeklyDomain']),
+  自动地脉花: new Set(['isResinExhaustionMode', 'openModeCountMin', 'count', 'country', 'leyLineOutcropType', 'team', 'timeout', 'weeklyLeyLine',
+    'useFragileResin', 'useTransientResin', 'leyLineDailyEnabled', 'friendshipTeam', 'combatStrategyPath']),
+  自动幽境危战: new Set(['bossNum', 'fightTeamName', 'strategyName', 'autoArtifactSalvage', ...resinKeys, 'combatStrategyPath']),
+  自动首领讨伐: new Set(['bossName', 'teamName', 'strategyName', 'specifyRunCount', 'runCount', 'useTransientResin', 'useFragileResin',
+    'rviveRetryCount', 'returnToStatueAfterEachRound', 'rewardRecognitionEnabled', 'timeout']),
+}
+
+export type PlanStep = { uid: string; name: string; enabled: boolean; settings: Record<string, any> }
+const record = (value: unknown): value is Record<string, any> => !!value && typeof value === 'object' && !Array.isArray(value)
+const clean = (value: unknown) => typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : ''
+
+/** `自动秘境-副本A` and `自动秘境` are both instances of the same task. */
+export function baseTask(name: string): CombatTask | undefined {
+  name = name.trim()
+  return combatTasks.find(task => name === task || name.startsWith(`${task}-`))
+}
+
+export function parsePlan(raw: unknown): PlanStep[] {
+  let data: unknown = raw
+  if (typeof raw === 'string') { try { data = JSON.parse(raw) } catch { return [] } }
+  if (record(data) && Array.isArray(data.steps)) data = data.steps
+  if (!Array.isArray(data)) return []
+  const steps: PlanStep[] = []
+  for (const item of data) {
+    if (!record(item)) continue
+    const name = clean(item.name)
+    const base = baseTask(name)
+    if (!name || !base) continue
+    const allowed = settingKeys[base]
+    const settings = record(item.settings) ? Object.fromEntries(Object.entries(item.settings).filter(([key]) => allowed.has(key)
+      || key === 'masTeamOverride' || key === 'masStrategyOverride')) : {}
+    steps.push({ uid: clean(item.uid) || randomUUID().replaceAll('-', ''), name, enabled: item.enabled !== false, settings })
+  }
+  return steps
+}
+
+export type Team = { name: string; strategy: string; enabled: boolean; scenes: Record<string, any[]> }
+export function parseTeams(raw: unknown): Team[] {
+  let list: unknown = raw
+  if (typeof raw === 'string') { try { list = JSON.parse(raw) } catch { return [] } }
+  if (!Array.isArray(list)) return []
+  return list.flatMap(item => {
+    if (!record(item)) return []
+    const name = clean(item.name)
+    if (!name) return []
+    const scenes = record(item.scenes) ? item.scenes as Record<string, any[]> : {}
+    return [{ name, strategy: clean(item.strategy), enabled: item.enabled !== false, scenes }]
+  })
+}
+
+const dayKey = (now = new Date()) => weekdays[(now.getDay() + 6) % 7]
+const asRecord = (value: unknown): Record<string, any> => record(value) ? value : {}
+
+function domainTarget(settings: Record<string, any>, day: string) {
+  const weekly = asRecord(settings.weeklyDomain)
+  const today = settings.weeklyDomainEnabled !== false ? asRecord(weekly[day]) : {}
+  return clean(today.domainName) || clean(asRecord(weekly.default).domainName) || clean(settings.domainName)
+}
+
+function leylineTarget(settings: Record<string, any>, day: string) {
+  let country: string, type: string
+  if (settings.leyLineDailyEnabled !== false) {
+    country = clean(settings.country); type = clean(settings.leyLineOutcropType)
+  } else {
+    const weekly = asRecord(settings.weeklyLeyLine)
+    const today = asRecord(weekly[day])
+    if (today.run !== true) return undefined
+    const fallback = asRecord(weekly.default)
+    const pick = (row: string, step: string) => clean(today[row]) || clean(fallback[row]) || clean(settings[step])
+    country = pick('country', 'country'); type = pick('type', 'leyLineOutcropType')
+  }
+  return country && type ? { country, type } : undefined
+}
+
+function sceneHit(scene: string, condition: Record<string, any>, target: Record<string, string>) {
+  if (scene === 'domain') return !!clean(condition.domain) && clean(condition.domain) === target.domain
+  if (scene === 'leyline') return clean(condition.country) === target.country && clean(condition.type) === target.type
+  return !!clean(condition.boss) && clean(condition.boss) === target.boss
+}
+
+/** Fills the highest-priority team and strategy overrides that the execution script reads. Returns how many steps were matched. */
+export function applyTeams(steps: PlanStep[], teams: Team[], day = dayKey(), pick = (count: number) => randomInt(count)) {
+  let matched = 0
+  for (const step of steps) {
+    const base = baseTask(step.name)
+    const scene = base === '自动秘境' ? 'domain' : base === '自动地脉花' ? 'leyline' : base === '自动首领讨伐' ? 'boss' : undefined
+    if (!scene) continue
+    const target: Record<string, string> | undefined = scene === 'domain'
+      ? (domainTarget(step.settings, day) ? { domain: domainTarget(step.settings, day) } : undefined)
+      : scene === 'leyline' ? leylineTarget(step.settings, day)
+        : clean(step.settings.bossName) ? { boss: clean(step.settings.bossName) } : undefined
+    if (!target) continue
+    const hits = teams.filter(team => team.enabled && Array.isArray(team.scenes[scene])
+      && team.scenes[scene].some(condition => record(condition) && sceneHit(scene, condition, target)))
+    if (!hits.length) continue
+    const chosen = hits[pick(hits.length)]
+    step.settings.masTeamOverride = chosen.name
+    if (chosen.strategy) step.settings.masStrategyOverride = chosen.strategy
+    else delete step.settings.masStrategyOverride
+    matched++
+  }
+  return matched
+}
+
+/** Steps the execution layer takes over: enabled, a combat task, and not switched off for the account. */
+export function combatSteps(steps: PlanStep[], skipped: readonly string[]) {
+  const seen = new Set<string>()
+  return steps.filter(step => {
+    const base = baseTask(step.name)
+    if (!base || !step.enabled || skipped.includes(base) || seen.has(step.uid)) return false
+    seen.add(step.uid)
+    return true
+  })
+}
+
+// Strategy files live in User/AutoFight. Paths are only trusted when they stay inside that directory.
+async function strategyFile(root: string, name: string): Promise<string | undefined> {
+  const text = name.trim().replaceAll('\\', '/')
+  if (!text || text === builtinStrategy || text.startsWith('//')) return undefined
+  const base = await realpath(join(root, 'User', 'AutoFight')).catch(() => undefined)
+  if (!base) return undefined
+  const rel = isAbsolute(text) ? relative(base, text) : text
+  if (!rel || rel.split(/[\\/]/u).includes('..') || isAbsolute(rel)) return undefined
+  for (const suffix of ['.json', '.txt', '']) {
+    if (!suffix && !/\.(?:json|txt)$/iu.test(rel)) continue
+    const candidate: string | undefined = await realpath(join(base, `${rel}${suffix}`)).catch(() => undefined)
+    if (candidate && (candidate === base || candidate.startsWith(base + sep)) && (await stat(candidate)).isFile()) return candidate
+  }
+  return undefined
+}
+
+export async function strategyExists(root: string, name: string) {
+  return !name.trim() || name.trim() === builtinStrategy || !!await strategyFile(root, name)
+}
+
+/** The leyline task takes a name relative to User/AutoFight without extension; the others take a real path. */
+export async function resolveStrategyPath(root: string, name: string) { return strategyFile(root, name) }
+export async function resolveStrategyName(root: string, name: string) {
+  const path = await strategyFile(root, name)
+  if (!path) return undefined
+  const base = await realpath(join(root, 'User', 'AutoFight'))
+  return relative(base, path).replaceAll('\\', '/').replace(/\.(?:json|txt)$/iu, '')
+}
+
+/** Replaces invalid strategy names with the account's common strategy and turns valid ones into paths for the execution script. */
+export async function normalizeStrategies(root: string, steps: PlanStep[], fallback: string) {
+  const invalid = new Set<string>()
+  const fallbackName = fallback && await strategyExists(root, fallback) ? fallback : builtinStrategy
+  const walk = async (node: any, leyline: boolean) => {
+    if (Array.isArray(node)) { for (const item of node) await walk(item, leyline); return }
+    if (!record(node)) return
+    for (const [key, value] of Object.entries(node)) {
+      if (typeof value === 'string' && /strategy/iu.test(key)) {
+        let name = value.trim()
+        if (!name) continue
+        if (!await strategyExists(root, name)) {
+          invalid.add(name)
+          if (key === 'masStrategyOverride') { node[key] = ''; continue }
+          name = fallbackName
+          node[key] = name
+        }
+        const resolved = leyline ? await resolveStrategyName(root, name) : await resolveStrategyPath(root, name)
+        if (resolved) node[key] = resolved
+      } else await walk(value, leyline)
+    }
+  }
+  for (const step of steps) await walk(step.settings, baseTask(step.name) === '自动地脉花')
+  return [...invalid]
+}
+
+export async function combatProject(steps: PlanStep[], defaultStrategyPath: string) {
+  const template = await resourceJson(`${executionGroup}.json`)
+  const project = { ...template.projects[0], folderName: executionScript }
+  // The script runs inside BetterGI, which wraps nested settings as host objects, so the plan travels as a string.
+  const payload: Input = { version: 1, steps }
+  if (defaultStrategyPath) payload.defaultStrategyPath = defaultStrategyPath
+  project.jsScriptSettingsObject = { plan: JSON.stringify(payload) }
+  return { template, project }
+}
+

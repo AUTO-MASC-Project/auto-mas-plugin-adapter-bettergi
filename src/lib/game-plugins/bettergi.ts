@@ -1,9 +1,12 @@
 import { join } from 'node:path'
 import { textList, type AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
-import { configName, executableField, existingPath, nativeAdapter, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { configName, executableField, existingPath, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { nativeConfigurationComponents, readNativeConfigurationFile } from '../../shared/game-plugins/native-config.ts'
 import { profileOption, profilesIn } from '../../shared/game-plugins/profile-options.ts'
+import { accountBattleFields, accountSwitchFields, builtinTasks, prepareBetterGiAccount, servers } from './bettergi-account.ts'
+import { betterGiObserver } from './bettergi-report.ts'
+import { betterGiRunner } from './bettergi-run.ts'
 
 const betterGiProgram = (input: Input) => prepareExecutable(input, 'BetterGI.exe', ['bettergi.exe'])
 const profilesDirectory = (path: string) => join(path, 'User', 'OneDragon')
@@ -57,6 +60,45 @@ export async function betterGiLaunch(config: Input, account: Input) {
   return { command, cwd, args: ['startOneDragon', profile], logs: { ...logs, success: /一条龙和配置组任务结束/u } }
 }
 
+const record = (value: unknown): Input => value && typeof value === 'object' && !Array.isArray(value) ? value as Input : {}
+
+/** Maps a migrated AUTO-MAS BetterGI script or account. Account credentials and notification settings are not carried over. */
+export function betterGiFromLegacy(legacy: { type: string; config: Input }, scope: 'script' | 'account'): Input {
+  if (!/^BetterGI(?:User)?Config$/iu.test(legacy.type)) return {}
+  const config = legacy.config
+  if (scope === 'script') {
+    const root = typeof record(config.Info).RootPath === 'string' ? (record(config.Info).RootPath as string).trim().replace(/[\\/]+$/u, '') : ''
+    const result: Input = {}
+    if (root && !root.includes('[redacted]')) result.command = `${root}\\BetterGI.exe`
+    if (typeof record(config.Game).CloseOnFinish === 'boolean') result.closeGame = record(config.Game).CloseOnFinish
+    return result
+  }
+  const result: Input = {}
+  const text = (value: unknown) => typeof value === 'string' && value.trim() && !/[\u0000-\u001f]/u.test(value) && !value.includes('[redacted]') ? value.trim() : undefined
+  const set = (key: string, value: unknown) => { if (value !== undefined) result[key] = value }
+  const dragon = record(config.OneDragon), notify = record(config.Notify), swap = record(config.Switch)
+  set('profile', text(record(config.Task).OneDragonConfigName))
+  if (servers.includes(swap.Resource as never)) result.server = swap.Resource
+  const uid = text(swap.Uid)
+  if (uid && /^\d{6,12}$/u.test(uid)) result.uid = uid
+  set('gamePath', text(swap.GamePath))
+  if (typeof notify.IfSendDropStatistics === 'boolean') result.dropStatistics = notify.IfSendDropStatistics
+  if (Array.isArray(dragon.Groups)) {
+    const disabled = builtinTasks.filter(name => !(dragon.Groups as unknown[]).includes(name))
+    if (disabled.length) result.disabledTasks = disabled
+  }
+  set('dailyRewardPartyName', text(dragon.DailyRewardPartyName))
+  set('partyName', text(dragon.PartyName))
+  set('autoBossStrategyName', text(dragon.AutoBossStrategyName))
+  if (typeof dragon.UseExecutionLayer === 'boolean') result.useExecutionLayer = dragon.UseExecutionLayer
+  if (typeof dragon.IfUseTeams === 'boolean') result.useTeams = dragon.IfUseTeams
+  for (const [key, source] of [['plan', dragon.Plan], ['teams', dragon.Teams]] as const) {
+    if (typeof source !== 'string' || !source.trim() || source.length > 200_000) continue
+    try { JSON.parse(source); result[key] = source } catch { /* keep the form empty */ }
+  }
+  return result
+}
+
 function betterGiAccountTags(config: Input, account: Input) {
   const groups = textList(account.groups)
   if (groups.length) return groups.map(name => ({ text: `配置组：${name}`, tone: 'primary' as const }))
@@ -69,12 +111,18 @@ const nativeProfileField = profileOption('profile', '一条龙档案', 'bettergi
 export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags } = {
   id: 'bettergi', title: '原神 · BetterGI 原生一条龙', group: '游戏专项', supports: windowsOnly,
   description: '调用 BetterGI 0.45.3 以上的命名一条龙入口，并管理一条龙档案及配置组。',
-  scriptFields: [executableField('BetterGI.exe'), profileOption('profile', '默认一条龙配置名称', 'bettergi.profiles', 'command', true)],
+  runDefaults: { attempts: 3, idleMinutes: 10 },
+  observeLog: () => betterGiObserver(),
+  fromLegacy: betterGiFromLegacy,
+  scriptFields: [executableField('BetterGI.exe'), profileOption('profile', '默认一条龙配置名称', 'bettergi.profiles', 'command', true),
+    { key: 'closeGame', label: '任务结束后关闭游戏', kind: 'boolean', default: true, hint: '运行结束或失败后结束原神进程，不论该进程由谁启动。' }],
   accountFields: [
     profileOption('profile', '一条龙配置名称覆盖（可选）', 'bettergi.profiles', 'scriptId'),
     { key: 'groups', kind: 'multiselect', label: '配置组（可选）', source: 'bettergi.groups', sourceBy: 'scriptId',
       hint: '依照列表顺序交给支持 --startGroups 的 BetterGI。留空时运行一条龙配置。' },
+    ...accountSwitchFields, ...accountBattleFields,
   ],
+  prepareAccount: async (_script, input, previous) => prepareBetterGiAccount(input, previous),
   accountTags: betterGiAccountTags,
   detailComponents: script => {
     const initial = { profile: optionalText(script.adapterConfig as Input ?? {}, 'profile') }
@@ -99,7 +147,7 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
   },
   prepare: async input => {
     const paths = await betterGiProgram(input)
-    const config = { ...paths, profile: requiredText(input, 'profile', '一条龙配置名称') }
+    const config = { ...paths, profile: requiredText(input, 'profile', '一条龙配置名称'), closeGame: input.closeGame !== false }
     await betterGiLaunch(config, {})
     return config
   },
@@ -107,5 +155,5 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
     const launch = await betterGiLaunch(script.adapterConfig as Input ?? {}, script.accountConfig as Input ?? {})
     await existingPath(launch.command, 'BetterGI.exe')
   },
-  run: nativeAdapter(betterGiLaunch),
+  run: betterGiRunner(betterGiLaunch),
 }
