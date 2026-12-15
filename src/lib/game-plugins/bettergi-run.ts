@@ -10,7 +10,7 @@ import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { textList } from '@auto-mas/plugin-sdk/server/adapters'
 import { optionalText, requiredText, runObservedProcess } from '../../shared/game-plugins/native.ts'
 import {
-  accountCredentials, accountServer, hasSwitchAccount, ensureSwitchSubscription, overrideFieldKey, rebuildRepositoryIfCheckoutFailed,
+  accountCredentials, accountServer, ensureSwitchSubscription, overrideFieldKey, rebuildRepositoryIfCheckoutFailed,
   recordSwitchCheckout, scrubSwitchGroup, switchGroupName, switchSettings, writeSwitchGroup,
 } from './bettergi-account.ts'
 import {
@@ -153,10 +153,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
     const account = script.accountConfig as Input ?? {}
     const command = requiredText(config, 'command', 'BetterGI.exe')
     const root = requiredText(config, 'installRoot', 'BetterGI 安装目录')
-    const secrets: string[] = []
-    const redact = (line: string) => secrets.reduce((text, secret) => text.split(secret).join('***'), line)
-    const log = (line: string) => options.log(redact(line))
-    const run: RunOptions = { ...options, log }
+    const log = options.log
     const report = new RunReport({ emit: event => options.task?.(event), notice: notice => options.notice?.(notice) })
     const session = options.files
     if (!session) throw new Error('当前 AUTO-MASC 未提供托管文件会话，请升级宿主后再运行 BetterGI')
@@ -167,7 +164,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
       const processScript = { ...script, command, args, cwd: root, env: { ...script.env } }
       let success = false
       let failure: string | undefined
-      await runObservedProcess(processScript, { ...run, signal }, { directory: join(root, 'log'), filenames: /^better-genshin-impact\d{8}\.log$/u }, {
+      await runObservedProcess(processScript, { ...options, signal }, { directory: join(root, 'log'), filenames: /^better-genshin-impact\d{8}\.log$/u }, {
         consume(line, source) {
           if (source !== 'file') return
           report.line(line)
@@ -186,8 +183,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
     try {
       options.signal.throwIfAborted()
       const gamePath = optionalText(account, 'gamePath')
-      const credentials = hasSwitchAccount(account) ? await accountCredentials(account) : undefined
-      if (credentials) secrets.push(...[credentials.gameAccount, credentials.gamePassword].filter(value => value.length >= 3))
+      const credentials = await accountCredentials(account, options.credentials)
 
       // Account switch through BetterGI's own script. The MAS-side OCR switch of the original is not available.
       if (credentials?.gameAccount) {

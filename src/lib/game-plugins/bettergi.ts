@@ -131,7 +131,7 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
     ...accountSwitchFields, ...accountBattleFields,
   ],
   accountSections,
-  prepareAccount: async (_script, input, previous) => prepareBetterGiAccount(input, previous),
+  prepareAccount: async (_script, input) => prepareBetterGiAccount(input),
   accountTags: betterGiAccountTags,
   detailComponents: script => {
     const initial = { profile: optionalText(script.adapterConfig as Input ?? {}, 'profile') }

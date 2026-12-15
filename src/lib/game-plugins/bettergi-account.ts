@@ -1,11 +1,10 @@
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { parse } from 'jsonc-parser'
-import { CredentialVault, type EncryptedCredential } from '@auto-mas/plugin-sdk/server/community/vault'
 import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { optionalText } from '../../shared/game-plugins/native.ts'
 import { settings as oneDragonSettings } from './bettergi-queue.ts'
-import type { ManagedFiles } from '@auto-mas/plugin-sdk/server/adapters'
+import { isSealed, type ManagedFiles, type RunCredentials } from '@auto-mas/plugin-sdk/server/adapters'
 
 export const builtinTasks = ['领取邮件', '合成树脂', '自动秘境', '自动地脉花', '自动幽境危战', '自动首领讨伐', '领取尘歌壶奖励', '领取每日奖励'] as const
 export const servers = ['官服', 'B服', '亚服', '欧服', '美服', '港澳台服'] as const
@@ -15,25 +14,9 @@ export const switchGroupName = 'MAS切换账号'
 const scriptFolder = 'SwitchAccountMultipleMode'
 const scriptRepoPath = `js/${scriptFolder}`
 
-let vault: CredentialVault | undefined
 let storage = ''
-export function configureAccountStorage(dataDir: string) {
-  vault = new CredentialVault(dataDir, 'plugin')
-  storage = dataDir
-}
-function requireVault() {
-  if (!vault) throw new Error('宿主未提供加密存储，无法保存或使用账号凭据')
-  return vault
-}
-
-const secretKeys = ['gameAccount', 'gamePassword'] as const
-const secretKey = (key: typeof secretKeys[number]) => `${key}Secret`
-const secretContext = (key: typeof secretKeys[number]) => `bettergi-account:${key}`
-
-function isSecret(value: unknown): value is EncryptedCredential {
-  return !!value && typeof value === 'object' && (value as EncryptedCredential).version === 1
-    && ['nonce', 'cipher', 'tag'].every(key => typeof (value as Record<string, unknown>)[key] === 'string')
-}
+/** Where the plugin keeps its per-script switch checkout markers. */
+export function configureAccountStorage(dataDir: string) { storage = dataDir }
 
 /** Overrides the account may apply on top of the chosen profile. Keys not listed in `common` get an `od_` field. */
 const commonOverrides = ['DailyRewardPartyName', 'PartyName', 'AutoBossStrategyName'] as const
@@ -68,7 +51,6 @@ export const accountSwitchFields: Field[] = [
   { key: 'server', label: '游戏服务器', kind: 'select', default: '官服', options: servers.map(value => ({ label: value, value })), hint: 'B服强制使用“B服切换另一个账号匹配+键鼠”方式。' },
   { key: 'uid', label: 'UID', hint: '切换账号后用它确认当前账号，留空则不校验。' },
   { key: 'gamePath', label: '游戏客户端路径', kind: 'hostpath', hint: '留空使用 BetterGI 全局配置的路径。混服账号可分别指定官服、B服或国际服客户端，不改动 BetterGI 全局配置。' },
-  { key: 'clearCredentials', label: '清除已保存的账号和密码', kind: 'boolean' },
 ].map(field => ({ ...field, section: credentialsSection }))
 
 export const accountBattleFields: Field[] = [
@@ -96,21 +78,10 @@ const text = (value: unknown, label: string, max = 200) => {
   return value
 }
 
-/** Seals credentials, keeps previously saved ones when the form leaves them blank, and validates the rest. */
-export async function prepareBetterGiAccount(input: Input, previous?: Input): Promise<Input> {
+/** Validates the account. The host has already sealed `gameAccount`/`gamePassword`, they pass through unchanged. */
+export async function prepareBetterGiAccount(input: Input): Promise<Input> {
   const output: Input = { ...input }
-  const clear = output.clearCredentials === true
-  delete output.clearCredentials
-  for (const key of secretKeys) {
-    const raw = text(output[key], key === 'gameAccount' ? '游戏账号' : '游戏密码', 256)
-    delete output[key]
-    const old = previous?.[secretKey(key)]
-    if (clear) { delete output[secretKey(key)]; continue }
-    if (raw) output[secretKey(key)] = await requireVault().seal(secretContext(key), raw)
-    else if (isSecret(old)) output[secretKey(key)] = old
-    else delete output[secretKey(key)]
-  }
-  if (output.gamePasswordSecret && !output.gameAccountSecret) throw new Error('填写密码前请先填写游戏账号')
+  if (isSealed(output.gamePassword) && !isSealed(output.gameAccount)) throw new Error('填写密码前请先填写游戏账号')
   if (output.server !== undefined && output.server !== '' && !servers.includes(output.server as Server)) throw new Error('游戏服务器无效')
   const uid = text(output.uid, 'UID', 20)
   if (uid && !/^\d{6,12}$/u.test(uid)) throw new Error('UID 必须是 6 到 12 位数字')
@@ -139,16 +110,14 @@ export async function prepareBetterGiAccount(input: Input, previous?: Input): Pr
   return output
 }
 
-export async function accountCredentials(account: Input) {
-  const out: { gameAccount: string; gamePassword: string } = { gameAccount: '', gamePassword: '' }
-  for (const key of secretKeys) {
-    const secret = account[secretKey(key)]
-    if (isSecret(secret)) out[key] = await requireVault().reveal(secretContext(key), secret)
-  }
-  return out
-}
+export const hasSwitchAccount = (account: Input) => isSealed(account.gameAccount)
 
-export const hasSwitchAccount = (account: Input) => isSecret(account.gameAccountSecret)
+/** Reveals the saved switch credentials for a run, or `undefined` when the account does not switch. The host masks them in the run's output. */
+export async function accountCredentials(account: Input, credentials: RunCredentials | undefined) {
+  if (!hasSwitchAccount(account)) return undefined
+  if (!credentials) throw new Error('当前宿主版本过旧，无法读取账号保存的登录凭据，请更新 AUTO-MASC')
+  return { gameAccount: await credentials.reveal('gameAccount') ?? '', gamePassword: await credentials.reveal('gamePassword') ?? '' }
+}
 
 export function accountServer(account: Input): Server {
   const value = optionalText(account, 'server')
