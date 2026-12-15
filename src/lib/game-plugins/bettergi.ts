@@ -50,7 +50,8 @@ export async function betterGiLaunch(config: Input, account: Input) {
     const available = new Set((await groupOptions(cwd)).map(group => group.value))
     for (const name of groups) if (!available.has(name)) throw new Error(`BetterGI 配置组不存在或同名：${name}`)
     return { command, cwd, args: ['--startGroups', ...groups], logs: { ...logs,
-      success: /一条龙和配置组任务结束|→\s*任务结束\s*$/u,
+      // Serilog quotes string arguments: TaskRunner writes `→ "任务结束"`, also after a failure, which the failure rule catches.
+      success: /一条龙和配置组任务结束|^→ "任务结束"$/u,
       failure: /传入的配置组名称不存在|需要执行的配置组为空|执行脚本时发生异常|取消执行配置组|任务启动失败/u,
     } }
   }
