@@ -1,13 +1,13 @@
 import { fileURLToPath } from 'node:url'
 import { adapterFeature } from '@auto-mas/plugin-sdk/server/adapters'
 import { text, ui, type FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
+import { readNativeConfigurationFile, registerNativeConfiguration } from '@auto-mas/plugin-sdk/server/native-config'
+import { scopedProfileOptions } from '@auto-mas/plugin-sdk/server/profile-options'
 import type { ScriptManager } from '@auto-mas/plugin-sdk/server/script-manager'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { bettergi, betterGiGroups, betterGiNativeConfiguration, betterGiProfiles } from './lib/game-plugins/bettergi.ts'
 import { configureAccountStorage } from './lib/game-plugins/bettergi-account.ts'
 import { readBetterGiQueue, updateBetterGiQueue } from './lib/game-plugins/bettergi-queue.ts'
-import { readNativeConfigurationFile, registerNativeConfiguration } from './shared/game-plugins/native-config.ts'
-import { scopedProfileOptions } from './shared/game-plugins/profile-options.ts'
 
 export default function createFeature({ dataDir }: FeatureRuntime) {
   configureAccountStorage(dataDir)
@@ -18,7 +18,7 @@ export default function createFeature({ dataDir }: FeatureRuntime) {
     ctx.inject(['mas.ui', 'mas.scripts'], scope => {
       const scripts = scope.get('mas.scripts') as ScriptManager
       const registry = ui(scope)
-      registry.client(scope, 'builtin:field.bettergi-queue', {
+      registry.fieldEditor(scope, 'bettergi-queue', {
         root: fileURLToPath(new URL('./client/', import.meta.url)), entry: 'bettergi-queue.js',
       })
       registry.scope(scope, undefined, {

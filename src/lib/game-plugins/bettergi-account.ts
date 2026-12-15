@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { parse } from 'jsonc-parser'
 import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { optionalText } from '../../shared/game-plugins/native.ts'
-import { settings as oneDragonSettings } from './bettergi-queue.ts'
+import { settings as oneDragonSettings, settingNumberMax, settingTextLength } from './bettergi-queue.ts'
 import { isSealed, type ManagedFiles, type RunCredentials } from '@auto-mas/plugin-sdk/server/adapters'
 
 export const builtinTasks = ['领取邮件', '合成树脂', '自动秘境', '自动地脉花', '自动幽境危战', '自动首领讨伐', '领取尘歌壶奖励', '领取每日奖励'] as const
@@ -31,27 +31,29 @@ const taskSection = '任务调整'
 const executionSection = '战斗执行层'
 function overrideFields(): Field[] {
   const common: Field[] = [
-    { key: overrideFieldKey('DailyRewardPartyName'), label: '每日奖励队伍', section: teamSection },
-    { key: overrideFieldKey('PartyName'), label: '通用战斗队伍', section: teamSection, hint: '同时用于秘境、地脉花、幽境危战和首领讨伐。' },
-    { key: overrideFieldKey('AutoBossStrategyName'), label: '通用战斗策略', section: teamSection },
+    { key: overrideFieldKey('DailyRewardPartyName'), label: '每日奖励队伍', section: teamSection, maxLength: settingTextLength },
+    { key: overrideFieldKey('PartyName'), label: '通用战斗队伍', section: teamSection, maxLength: settingTextLength, hint: '同时用于秘境、地脉花、幽境危战和首领讨伐。' },
+    { key: overrideFieldKey('AutoBossStrategyName'), label: '通用战斗策略', section: teamSection, maxLength: settingTextLength },
   ]
   const rest = Object.entries(oneDragonSettings).filter(([key]) => !commonOverrides.includes(key as never)).map(([key, setting]): Field => {
     const base = { key: overrideFieldKey(key), label: setting.label, section: overrideSection(setting.section) }
     if (setting.kind === 'boolean') return { ...base, kind: 'select', options: [unset, { label: '开启', value: 'true' }, { label: '关闭', value: 'false' }] }
-    if (setting.kind === 'number') return { ...base, kind: 'number', hint: '留空不覆盖' }
+    if (setting.kind === 'number') return { ...base, kind: 'number', min: setting.min, max: setting.max ?? settingNumberMax, step: 1, hint: '留空不覆盖' }
     if (setting.options) return { ...base, kind: 'select', options: [unset, ...setting.options.map(value => ({ label: value, value }))] }
-    return base
+    return { ...base, maxLength: settingTextLength }
   })
   return [...common, ...rest]
 }
 
-export const accountSwitchFields: Field[] = [
+const jsonLength = 200_000
+
+export const accountSwitchFields: Field[] = ([
   { key: 'gameAccount', label: '游戏账号', kind: 'password', hint: '手机号、邮箱或B站用户名。已保存的内容不会回显，留空保持不变；从未设置时不切换账号。' },
   { key: 'gamePassword', label: '游戏密码', kind: 'password', hint: '填写后用“账号+密码+OCR”登录，留空则按下拉列表选择账号。' },
   { key: 'server', label: '游戏服务器', kind: 'select', default: '官服', options: servers.map(value => ({ label: value, value })), hint: 'B服强制使用“B服切换另一个账号匹配+键鼠”方式。' },
-  { key: 'uid', label: 'UID', hint: '切换账号后用它确认当前账号，留空则不校验。' },
-  { key: 'gamePath', label: '游戏客户端路径', kind: 'hostpath', hint: '留空使用 BetterGI 全局配置的路径。混服账号可分别指定官服、B服或国际服客户端，不改动 BetterGI 全局配置。' },
-].map(field => ({ ...field, section: credentialsSection }))
+  { key: 'uid', label: 'UID', pattern: '\\d{6,12}', patternHint: '6 到 12 位数字', hint: '切换账号后用它确认当前账号，留空则不校验。' },
+  { key: 'gamePath', label: '游戏客户端路径', kind: 'hostpath', maxLength: 1024, hint: '留空使用 BetterGI 全局配置的路径。混服账号可分别指定官服、B服或国际服客户端，不改动 BetterGI 全局配置。' },
+] satisfies Field[]).map(field => ({ ...field, section: credentialsSection }))
 
 export const accountBattleFields: Field[] = [
   { key: 'disabledTasks', label: '本账号跳过的内置任务', kind: 'multiselect', ordered: false, section: taskSection, options: builtinTasks.map(value => ({ label: value, value })), hint: '在所选一条龙档案的基础上为本账号关闭这些任务，不会改动共享档案。' },
@@ -59,8 +61,8 @@ export const accountBattleFields: Field[] = [
   ...overrideFields(),
   { key: 'useExecutionLayer', label: '启用战斗执行层', kind: 'boolean', default: true, section: executionSection, hint: '填写执行计划后，秘境、地脉花、幽境危战和首领讨伐按计划由执行层单独运行，一条龙只运行其余任务。' },
   { key: 'useTeams', label: '启用队伍配置表', kind: 'boolean', default: false, section: executionSection },
-  { key: 'plan', label: '执行计划（JSON）', kind: 'textarea', section: executionSection, hint: '格式 {"version":1,"steps":[{"name":"自动秘境","enabled":true,"settings":{"domainName":"…","partyName":"…"}}]}。同一类型可用“自动秘境-副本A”命名多个实例。留空则不使用执行层。' },
-  { key: 'teams', label: '队伍配置表（JSON）', kind: 'textarea', section: executionSection, hint: '[{"name":"队伍名","strategy":"策略名","enabled":true,"scenes":{"domain":[{"domain":"秘境名"}],"leyline":[{"country":"地区","type":"类型"}],"boss":[{"boss":"首领名"}]}}]。命中多个队伍时随机选一个，仅对执行计划中的秘境、地脉花、首领讨伐生效。' },
+  { key: 'plan', label: '执行计划（JSON）', kind: 'textarea', maxLength: jsonLength, section: executionSection, hint: '格式 {"version":1,"steps":[{"name":"自动秘境","enabled":true,"settings":{"domainName":"…","partyName":"…"}}]}。同一类型可用“自动秘境-副本A”命名多个实例。留空则不使用执行层。' },
+  { key: 'teams', label: '队伍配置表（JSON）', kind: 'textarea', maxLength: jsonLength, section: executionSection, hint: '[{"name":"队伍名","strategy":"策略名","enabled":true,"scenes":{"domain":[{"domain":"秘境名"}],"leyline":[{"country":"地区","type":"类型"}],"boss":[{"boss":"首领名"}]}}]。命中多个队伍时随机选一个，仅对执行计划中的秘境、地脉花、首领讨伐生效。' },
 ]
 
 export const accountSections: FormSection[] = [
@@ -95,7 +97,7 @@ export async function prepareBetterGiAccount(input: Input): Promise<Input> {
   for (const key of ['plan', 'teams'] as const) {
     const value = output[key]
     if (typeof value !== 'string' || !value.trim()) { delete output[key]; continue }
-    if (value.length > 200_000) throw new Error(key === 'plan' ? '执行计划过大' : '队伍配置表过大')
+    if (value.length > jsonLength) throw new Error(key === 'plan' ? '执行计划过大' : '队伍配置表过大')
     let parsed: unknown
     try { parsed = JSON.parse(value) } catch { throw new Error(`${key === 'plan' ? '执行计划' : '队伍配置表'}不是有效的 JSON`) }
     const list = key === 'plan' && parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Input).steps : parsed

@@ -67,12 +67,16 @@ function ownEnabled(enabled: Input, id: string) {
   return !Object.hasOwn(enabled, id) || enabled[id] === true
 }
 
+/** Limits BetterGI accepts for profile settings, also declared on the account override fields. */
+export const settingTextLength = 160
+export const settingNumberMax = 2_147_483_647
+
 export function validSetting(field: Setting, value: unknown) {
-  if (field.kind === 'text') return typeof value === 'string' && value.length <= 160 && !/[\u0000-\u001f]/u.test(value)
+  if (field.kind === 'text') return typeof value === 'string' && value.length <= settingTextLength && !/[\u0000-\u001f]/u.test(value)
     && (!field.options || field.options.includes(value))
   if (field.kind === 'boolean') return typeof value === 'boolean'
   return typeof value === 'number' && Number.isInteger(value) && value >= field.min
-    && value <= (field.max ?? 2_147_483_647)
+    && value <= (field.max ?? settingNumberMax)
 }
 
 export function updateBetterGiQueue(contents: string, input: Input, file: string) {

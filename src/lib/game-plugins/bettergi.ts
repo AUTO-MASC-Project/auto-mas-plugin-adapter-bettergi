@@ -1,9 +1,9 @@
 import { join } from 'node:path'
 import { textList, type AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
+import { nativeConfigurationComponents, readNativeConfigurationFile } from '@auto-mas/plugin-sdk/server/native-config'
+import { profileOption, profilesIn } from '@auto-mas/plugin-sdk/server/profile-options'
 import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { configName, executableField, existingPath, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
-import { nativeConfigurationComponents, readNativeConfigurationFile } from '../../shared/game-plugins/native-config.ts'
-import { profileOption, profilesIn } from '../../shared/game-plugins/profile-options.ts'
 import { accountBattleFields, accountSections, accountSwitchFields, builtinTasks, prepareBetterGiAccount, servers } from './bettergi-account.ts'
 import { betterGiObserver } from './bettergi-report.ts'
 import { betterGiIdle, betterGiRunner } from './bettergi-run.ts'
@@ -119,6 +119,11 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
     summary: '切换账号时在 BetterGI 的脚本仓库中订阅 SwitchAccountMultipleMode 脚本；脚本仓库检出失败时会删除本地仓库以便重新检出。订阅和下载的脚本会保留。',
     reason: 'BetterGI 只能运行已订阅并由它自己检出的仓库脚本，每次运行后删除会导致下次重新下载。',
     scope: ['User/Subscriptions/bettergi-scripts-list.json', 'User/JsScript/SwitchAccountMultipleMode', 'Repos/bettergi-scripts-list'],
+  }, {
+    kind: 'ui.editor',
+    summary: 'BetterGI 一条龙队列由插件自带的编辑器编辑',
+    reason: '编辑器要读取所选档案的原生一条龙配置，并提供可拖动排序、可逐项开关的任务列表，声明式字段表达不了。',
+    scope: ['queue'],
   }],
   observeLog: () => betterGiObserver(),
   fromLegacy: betterGiFromLegacy,
@@ -139,7 +144,7 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
       type: 'form', title: '编辑 BetterGI 一条龙队列', action: 'bettergi.native.edit', fixed: { scriptId: script.id }, initial,
       fields: [
         nativeProfileField,
-        { key: 'queue', label: '任务顺序和状态', kind: 'bettergi-queue', sourceBy: 'profile', required: true },
+        { key: 'queue', label: '任务顺序和状态', kind: 'textarea', editor: 'bettergi-queue', sourceBy: 'profile', required: true, maxLength: 100_000 },
         { key: 'confirmed', label: '确认写入所选档案，所有使用此档案的账号都会采用新队列', kind: 'boolean' },
       ],
       submitLabel: '保存一条龙队列', result: true,

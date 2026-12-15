@@ -30,12 +30,6 @@ export function mount(element, initialContext) {
   let loading = false
   let message = ''
 
-  // Hosts older than the field kit only get a notice, the adapter itself keeps working.
-  if (typeof context.render !== 'function') {
-    element.textContent = '请将 AUTO-MASC 更新到支持字段组件的版本后编辑一条龙队列。'
-    return { update(next) { context = next }, dispose() { element.replaceChildren() } }
-  }
-
   function emit() {
     if (!snapshot || invalid) { context.onChange(''); return }
     const changed = Object.keys(patch).length ? { patch } : {}
