@@ -4,6 +4,7 @@ import { basename, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { applyEdits, modify, parse } from 'jsonc-parser'
 import type { Adapter, Script } from '@auto-mas/plugin-sdk/server/execution'
+import type { ManagedFiles } from '@auto-mas/plugin-sdk/server/adapters'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { textList } from '@auto-mas/plugin-sdk/server/adapters'
@@ -31,6 +32,15 @@ function powershell(script: string, env: Record<string, string>, signal: AbortSi
   return new Promise<string>((resolve, reject) => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
     env: { ...process.env, ...env }, windowsHide: true, signal, timeout: 15_000,
   }, (error, stdout) => error ? reject(error) : resolve(stdout)))
+}
+
+/** Changes a crashed run left in a BetterGI folder may only be undone while no BetterGI from that folder is running. */
+export async function betterGiIdle(files: string[]): Promise<true | string> {
+  if (process.platform !== 'win32') return true
+  const script = "Get-Process -Name BetterGI -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }"
+  const paths = (await powershell(script, {}, AbortSignal.timeout(15_000)).catch(() => '')).split(/\r?\n/u).map(line => line.trim()).filter(Boolean)
+  const folders = paths.map(path => path.slice(0, path.lastIndexOf('\\') + 1).toLowerCase())
+  return files.some(file => folders.some(folder => file.toLowerCase().startsWith(folder))) ? '请先关闭正在运行的 BetterGI，再还原上次中断运行改动的配置' : true
 }
 
 /** BetterGI is single-instance: a new launch with arguments is swallowed by a running one, so stale instances must go first. */
@@ -74,32 +84,6 @@ async function ensureGame(path: string, log: (line: string) => void, signal: Abo
 
 const exists = (path: string) => stat(path).then(() => true, () => false)
 
-/** Patches leaves of BetterGI's global config for one run and returns a function that puts back only what we still own. */
-async function patchGlobalConfig(root: string, leaves: [string[], unknown][]) {
-  const path = join(root, 'User', 'config.json')
-  const raw = await readFile(path, 'utf8').catch(error => { if (error.code === 'ENOENT') return undefined; throw error })
-  if (raw === undefined || !leaves.length) return async () => {}
-  const bom = raw.startsWith('﻿') ? '﻿' : ''
-  let text = raw.slice(bom.length)
-  const read = (source: string, keys: string[]) => keys.reduce<any>((node, key) => node && typeof node === 'object' ? node[key] : undefined, parse(source))
-  const write = (keys: string[], value: unknown) => { text = applyEdits(text, modify(text, keys, value, { formattingOptions: { insertSpaces: true, tabSize: 2 } })) }
-  const before = leaves.map(([keys]) => ({ keys, existed: read(text, keys) !== undefined, value: read(text, keys) }))
-  for (const [keys, value] of leaves) write(keys, value)
-  await writeFile(path, bom + text, 'utf8')
-  return async () => {
-    const current = (await readFile(path, 'utf8').catch(() => undefined))?.slice(bom.length)
-    if (current === undefined) return
-    text = current
-    let changed = false
-    for (const [index, [keys, value]] of leaves.entries()) {
-      if (JSON.stringify(read(text, keys)) !== JSON.stringify(value)) continue
-      write(keys, before[index].existed ? before[index].value : undefined)
-      changed = true
-    }
-    if (changed) await writeFile(path, bom + text, 'utf8')
-  }
-}
-
 function overrides(account: Input) {
   const out: Input = {}
   for (const [key, field] of Object.entries(oneDragonSettings)) {
@@ -114,7 +98,7 @@ function overrides(account: Input) {
 }
 
 /** Writes a per-run copy of the chosen profile with the account's overrides, so the shared profile is never touched. */
-async function materializeProfile(root: string, base: string, account: Input, excluded: ReadonlySet<string>, log: (line: string) => void) {
+async function materializeProfile(root: string, base: string, account: Input, excluded: ReadonlySet<string>, log: (line: string) => void, session: ManagedFiles) {
   const directory = join(root, 'User', 'OneDragon')
   for (const file of await readdir(directory).catch(() => [] as string[])) {
     if (!/^MAS临时-[0-9a-f]{8}\.json$/u.test(file)) continue
@@ -144,22 +128,23 @@ async function materializeProfile(root: string, base: string, account: Input, ex
     if (value && row && typeof row === 'object') set([table, 'default', key], value)
   }
   const file = join(directory, `${name}.json`)
+  await session.track(file)
   await writeFile(file, bom + text, 'utf8')
   const queue = readBetterGiQueue(bom + text, `${name}.json`)
   const taskNames = queue.tasks.filter(task => task.enabled).map(task => task.name)
   if (excluded.size) log(`本账号一条龙已排除：${[...excluded].join('、')}`)
-  return { name, taskNames, remove: () => rm(file, { force: true }) }
+  return { name, taskNames }
 }
 
-async function installExecutionLayer(root: string, steps: ReturnType<typeof combatSteps>, strategyPath: string) {
+async function installExecutionLayer(root: string, steps: ReturnType<typeof combatSteps>, strategyPath: string, session: ManagedFiles) {
   const scriptDirectory = join(root, 'User', 'JsScript', executionScript)
   await mkdir(join(root, 'User', 'JsScript'), { recursive: true })
   await cp(new URL('../../resources/MASOneDragon/', import.meta.url), scriptDirectory, { recursive: true, force: true })
   const { template, project } = await combatProject(steps, strategyPath)
   const file = join(root, 'User', 'ScriptGroup', `${executionGroup}.json`)
   await mkdir(join(root, 'User', 'ScriptGroup'), { recursive: true })
+  await session.track(file)
   await writeFile(file, JSON.stringify({ ...template, projects: [project] }, null, 2), 'utf8')
-  return () => rm(file, { force: true })
 }
 
 export function betterGiRunner(dragon: DragonLaunch): Adapter {
@@ -173,7 +158,8 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
     const log = (line: string) => options.log(redact(line))
     const run: RunOptions = { ...options, log }
     const report = new RunReport({ emit: event => options.task?.(event), notice: notice => options.notice?.(notice) })
-    const cleanups: (() => Promise<unknown>)[] = []
+    const session = options.files
+    if (!session) throw new Error('当前 AUTO-MASC 未提供托管文件会话，请升级宿主后再运行 BetterGI')
     let outcome: 'success' | 'error' | 'cancelled' = 'success'
     let extra: string | undefined
 
@@ -208,11 +194,11 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
         report.setPhase('switch')
         report.action('switch-account', '切换账号', 'started')
         try {
-          let present = await ensureSwitchSubscription(root, false)
-          if (!present) present = await ensureSwitchSubscription(root, true)
+          let present = await ensureSwitchSubscription(root, false, session)
+          if (!present) present = await ensureSwitchSubscription(root, true, session)
           await stopBetterGi(command, options.signal)
           if (!present && await rebuildRepositoryIfCheckoutFailed(root, script.id)) log('切换账号脚本上一轮仍未检出，已清理本地脚本仓库，由 BetterGI 启动时重建')
-          await writeSwitchGroup(root, switchSettings(credentials.gameAccount, credentials.gamePassword, accountServer(account), optionalText(account, 'uid')))
+          await writeSwitchGroup(root, switchSettings(credentials.gameAccount, credentials.gamePassword, accountServer(account), optionalText(account, 'uid')), session)
           if (gamePath) await ensureGame(gamePath, log, options.signal)
           const timeout = AbortSignal.timeout(switchTimeoutMs)
           try {
@@ -249,11 +235,11 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
       const leaves: [string[], unknown][] = []
       if (account.dropStatistics !== false) leaves.push([['autoDomainConfig', 'rewardRecognitionEnabled'], true])
       const party = optionalText(account, 'partyName')
-      if (party) leaves.push([['autoLeyLineOutcropConfig', 'Team'], party], [['autoStygianOnslaughtConfig', 'fightTeamName'], party])
+      if (party) leaves.push([['autoLeyLineOutcropConfig', 'team'], party], [['autoStygianOnslaughtConfig', 'fightTeamName'], party])
       if (strategy && await strategyExists(root, strategy)) {
         for (const keys of [['autoFightConfig', 'strategyName'], ['autoLeyLineOutcropConfig', 'fightConfig', 'strategyName'], ['autoStygianOnslaughtConfig', 'strategyName'], ['autoBossConfig', 'strategyName']]) leaves.push([keys, strategy])
       } else if (strategy) log(`战斗策略“${strategy}”在 BetterGI 的 User/AutoFight 中不可用，已忽略`)
-      cleanups.push(await patchGlobalConfig(root, leaves))
+      await session.patch(join(root, 'User', 'config.json'), leaves)
 
       if (layer) {
         const steps = combatSteps(plan, disabled)
@@ -265,7 +251,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
           const invalid = await normalizeStrategies(root, steps, strategy)
           if (invalid.length) log(`以下战斗策略不可用，已改用通用策略：${invalid.join('、')}`)
           const strategyPath = strategy && strategy !== builtinStrategy ? await resolveStrategyPath(root, strategy) ?? '' : ''
-          cleanups.push(await installExecutionLayer(root, steps, strategyPath))
+          await installExecutionLayer(root, steps, strategyPath, session)
           report.setPhase('execution')
           report.action('execution-layer', '战斗执行层', 'started')
           await stopBetterGi(command, options.signal)
@@ -290,8 +276,9 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
       if (useProfile) {
         if (!profile) throw new Error('请填写一条龙配置名称')
         if (excluded.size || Object.keys(overrides(account)).length) {
-          const temporary = await materializeProfile(root, profile, account, excluded, log)
-          cleanups.push(temporary.remove)
+          const temporary = await materializeProfile(root, profile, account, excluded, log, session)
+          // BetterGI saves the profile it starts as the selected one; the session puts the user's choice back.
+          await session.patch(join(root, 'User', 'config.json'), [[['selectedOneDragonFlowConfigName'], temporary.name]])
           launchAccount = { ...account, profile: temporary.name }
           tasks = temporary.taskNames
         }
@@ -310,7 +297,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
     } finally {
       const quiet = new AbortController().signal
       await stopBetterGi(command, quiet).catch(() => undefined)
-      for (const cleanup of cleanups.reverse()) await cleanup().catch(() => undefined)
+      // BetterGI has exited here, so the host can safely undo this run's configuration changes once the run returns.
       if (config.closeGame !== false) await closeGame(quiet).catch(() => undefined)
       try {
         const result = report.result(outcome, extra)

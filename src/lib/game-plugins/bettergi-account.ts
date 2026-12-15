@@ -1,10 +1,11 @@
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { applyEdits, modify, parse } from 'jsonc-parser'
+import { parse } from 'jsonc-parser'
 import { CredentialVault, type EncryptedCredential } from '@auto-mas/plugin-sdk/server/community/vault'
 import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { optionalText } from '../../shared/game-plugins/native.ts'
 import { settings as oneDragonSettings } from './bettergi-queue.ts'
+import type { ManagedFiles } from '@auto-mas/plugin-sdk/server/adapters'
 
 export const builtinTasks = ['领取邮件', '合成树脂', '自动秘境', '自动地脉花', '自动幽境危战', '自动首领讨伐', '领取尘歌壶奖励', '领取每日奖励'] as const
 export const servers = ['官服', 'B服', '亚服', '欧服', '美服', '港澳台服'] as const
@@ -211,25 +212,17 @@ const scriptDirectory = (root: string) => join(root, 'User', 'JsScript', scriptF
 const markerFile = (scriptId: string) => join(storage, `bettergi-switch-${scriptId.replace(/[^\w-]/gu, '_')}.failed`)
 
 /** Subscribes the switch script in BetterGI's script repository and turns on its background update. Returns whether the script is installed. */
-export async function ensureSwitchSubscription(root: string, syncUpdate: boolean) {
+export async function ensureSwitchSubscription(root: string, syncUpdate: boolean, session: ManagedFiles) {
   const subscription = join(root, 'User', 'Subscriptions', 'bettergi-scripts-list.json')
   const current = await readJson(subscription)
   const list = Array.isArray(current) ? current.map(String) : []
   if (!list.includes(scriptRepoPath)) await writeJson(subscription, [...list, scriptRepoPath])
-  const configPath = join(root, 'User', 'config.json')
-  let raw = ''
-  try { raw = (await readFile(configPath, 'utf8')).replace(/^﻿/u, '') } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-  }
-  let updated = raw.trim() || '{}'
-  const edit = (path: (string | number)[], value: unknown) => { updated = applyEdits(updated, modify(updated, path, value, { formattingOptions: { insertSpaces: true, tabSize: 2 } })) }
-  edit(['scriptConfig', 'autoUpdateBeforeCommandLineRun'], syncUpdate)
-  edit(['scriptConfig', 'autoUpdateSubscribedScripts'], true)
-  edit(['scriptConfig', 'selectedChannelName'], 'CNB')
-  if (updated !== raw) {
-    await mkdir(dirname(configPath), { recursive: true })
-    await writeFile(configPath, updated, 'utf8')
-  }
+  // Only for this run: the session puts the user's script settings back afterwards.
+  await session.patch(join(root, 'User', 'config.json'), [
+    [['scriptConfig', 'autoUpdateBeforeCommandLineRun'], syncUpdate],
+    [['scriptConfig', 'autoUpdateSubscribedScripts'], true],
+    [['scriptConfig', 'selectedChannelName'], 'CNB'],
+  ], { create: true })
   return exists(scriptDirectory(root))
 }
 
@@ -248,7 +241,8 @@ export async function recordSwitchCheckout(root: string, scriptId: string) {
   return false
 }
 
-export async function writeSwitchGroup(root: string, values: ReturnType<typeof switchSettings>) {
+export async function writeSwitchGroup(root: string, values: ReturnType<typeof switchSettings>, session: ManagedFiles) {
+  await session.track(groupFile(root))
   const template = await resourceJson(`${switchGroupName}.json`)
   template.projects[0].folderName = scriptFolder
   template.projects[0].jsScriptSettingsObject = values

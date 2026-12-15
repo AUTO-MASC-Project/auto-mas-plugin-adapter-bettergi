@@ -6,7 +6,7 @@ import { nativeConfigurationComponents, readNativeConfigurationFile } from '../.
 import { profileOption, profilesIn } from '../../shared/game-plugins/profile-options.ts'
 import { accountBattleFields, accountSections, accountSwitchFields, builtinTasks, prepareBetterGiAccount, servers } from './bettergi-account.ts'
 import { betterGiObserver } from './bettergi-report.ts'
-import { betterGiRunner } from './bettergi-run.ts'
+import { betterGiIdle, betterGiRunner } from './bettergi-run.ts'
 
 const betterGiProgram = (input: Input) => prepareExecutable(input, 'BetterGI.exe', ['bettergi.exe'])
 const profilesDirectory = (path: string) => join(path, 'User', 'OneDragon')
@@ -113,6 +113,13 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
   id: 'bettergi', title: '原神 · BetterGI 原生一条龙', group: '游戏专项', supports: windowsOnly,
   description: '调用 BetterGI 0.45.3 以上的命名一条龙入口，并管理一条龙档案及配置组。',
   runDefaults: { attempts: 3, idleMinutes: 10 },
+  isolation: { mode: 'managed', idle: betterGiIdle },
+  exceptions: [{
+    kind: 'isolation.tool-state',
+    summary: '切换账号时在 BetterGI 的脚本仓库中订阅 SwitchAccountMultipleMode 脚本；脚本仓库检出失败时会删除本地仓库以便重新检出。订阅和下载的脚本会保留。',
+    reason: 'BetterGI 只能运行已订阅并由它自己检出的仓库脚本，每次运行后删除会导致下次重新下载。',
+    scope: ['User/Subscriptions/bettergi-scripts-list.json', 'User/JsScript/SwitchAccountMultipleMode', 'Repos/bettergi-scripts-list'],
+  }],
   observeLog: () => betterGiObserver(),
   fromLegacy: betterGiFromLegacy,
   scriptFields: [executableField('BetterGI.exe'), profileOption('profile', '默认一条龙配置名称', 'bettergi.profiles', 'command', true),
