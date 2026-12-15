@@ -52,7 +52,6 @@ export const accountSwitchFields: Field[] = ([
   { key: 'gamePassword', label: '游戏密码', kind: 'password', hint: '填写后用“账号+密码+OCR”登录，留空则按下拉列表选择账号。' },
   { key: 'server', label: '游戏服务器', kind: 'select', default: '官服', options: servers.map(value => ({ label: value, value })), hint: 'B服强制使用“B服切换另一个账号匹配+键鼠”方式。' },
   { key: 'uid', label: 'UID', pattern: '\\d{6,12}', patternHint: '6 到 12 位数字', hint: '切换账号后用它确认当前账号，留空则不校验。' },
-  { key: 'gamePath', label: '游戏客户端路径', kind: 'hostpath', maxLength: 1024, hint: '留空使用 BetterGI 全局配置的路径。混服账号可分别指定官服、B服或国际服客户端，不改动 BetterGI 全局配置。' },
 ] satisfies Field[]).map(field => ({ ...field, section: credentialsSection }))
 
 export const accountBattleFields: Field[] = [
@@ -88,12 +87,6 @@ export async function prepareBetterGiAccount(input: Input): Promise<Input> {
   const uid = text(output.uid, 'UID', 20)
   if (uid && !/^\d{6,12}$/u.test(uid)) throw new Error('UID 必须是 6 到 12 位数字')
   output.uid = uid
-  const gamePath = text(output.gamePath, '游戏客户端路径', 1024)
-  if (gamePath) {
-    const name = gamePath.split(/[\\/]/u).pop()!.toLowerCase()
-    if (!['yuanshen.exe', 'genshinimpact.exe'].includes(name)) throw new Error('游戏客户端必须是 YuanShen.exe 或 GenshinImpact.exe')
-  }
-  output.gamePath = gamePath
   for (const key of ['plan', 'teams'] as const) {
     const value = output[key]
     if (typeof value !== 'string' || !value.trim()) { delete output[key]; continue }

@@ -6,7 +6,7 @@ import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { configName, executableField, existingPath, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { accountBattleFields, accountSections, accountSwitchFields, builtinTasks, prepareBetterGiAccount, servers } from './bettergi-account.ts'
 import { betterGiObserver } from './bettergi-report.ts'
-import { betterGiIdle, betterGiRunner } from './bettergi-run.ts'
+import { betterGiIdle, betterGiRunner, closeOtherGames } from './bettergi-run.ts'
 
 const betterGiProgram = (input: Input) => prepareExecutable(input, 'BetterGI.exe', ['bettergi.exe'])
 const profilesDirectory = (path: string) => join(path, 'User', 'OneDragon')
@@ -71,7 +71,6 @@ export function betterGiFromLegacy(legacy: { type: string; config: Input }, scop
     const root = typeof record(config.Info).RootPath === 'string' ? (record(config.Info).RootPath as string).trim().replace(/[\\/]+$/u, '') : ''
     const result: Input = {}
     if (root && !root.includes('[redacted]')) result.command = `${root}\\BetterGI.exe`
-    if (typeof record(config.Game).CloseOnFinish === 'boolean') result.closeGame = record(config.Game).CloseOnFinish
     return result
   }
   const result: Input = {}
@@ -82,7 +81,6 @@ export function betterGiFromLegacy(legacy: { type: string; config: Input }, scop
   if (servers.includes(swap.Resource as never)) result.server = swap.Resource
   const uid = text(swap.Uid)
   if (uid && /^\d{6,12}$/u.test(uid)) result.uid = uid
-  set('gamePath', text(swap.GamePath))
   if (typeof notify.IfSendDropStatistics === 'boolean') result.dropStatistics = notify.IfSendDropStatistics
   if (Array.isArray(dragon.Groups)) {
     const disabled = builtinTasks.filter(name => !(dragon.Groups as unknown[]).includes(name))
@@ -114,6 +112,11 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
   description: '调用 BetterGI 0.45.3 以上的命名一条龙入口，并管理一条龙档案及配置组。',
   runDefaults: { attempts: 3, idleMinutes: 10 },
   isolation: { mode: 'managed', idle: betterGiIdle },
+  targets: {
+    supports: [{ kind: 'pc' }, { kind: 'other', note: '由 BetterGI 按自身配置启动游戏，结束后关闭游戏' }],
+    close: 'always',
+    beforeLaunch: closeOtherGames,
+  },
   exceptions: [{
     kind: 'isolation.tool-state',
     summary: '切换账号时在 BetterGI 的脚本仓库中订阅 SwitchAccountMultipleMode 脚本；脚本仓库检出失败时会删除本地仓库以便重新检出。订阅和下载的脚本会保留。',
@@ -127,8 +130,7 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
   }],
   observeLog: () => betterGiObserver(),
   fromLegacy: betterGiFromLegacy,
-  scriptFields: [executableField('BetterGI.exe'), profileOption('profile', '默认一条龙配置名称', 'bettergi.profiles', 'command', true),
-    { key: 'closeGame', label: '任务结束后关闭游戏', kind: 'boolean', default: true, hint: '运行结束或失败后结束原神进程，不论该进程由谁启动。' }],
+  scriptFields: [executableField('BetterGI.exe'), profileOption('profile', '默认一条龙配置名称', 'bettergi.profiles', 'command', true)],
   accountFields: [
     { ...profileOption('profile', '一条龙档案', 'bettergi.profiles', 'scriptId'), section: '运行内容', hint: '留空使用托管配置的默认档案。' },
     { key: 'groups', kind: 'multiselect', label: '配置组', section: '运行内容', source: 'bettergi.groups', sourceBy: 'scriptId',
@@ -161,7 +163,7 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
   },
   prepare: async input => {
     const paths = await betterGiProgram(input)
-    const config = { ...paths, profile: requiredText(input, 'profile', '一条龙配置名称'), closeGame: input.closeGame !== false }
+    const config = { ...paths, profile: requiredText(input, 'profile', '一条龙配置名称') }
     await betterGiLaunch(config, {})
     return config
   },

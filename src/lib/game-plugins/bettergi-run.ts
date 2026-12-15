@@ -1,11 +1,12 @@
-import { execFile, spawn } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { applyEdits, modify, parse } from 'jsonc-parser'
 import type { Adapter, Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { ManagedFiles } from '@auto-mas/plugin-sdk/server/adapters'
-import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
+import type { RunOptions, TargetRunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
+import type { TargetPlan } from '@auto-mas/plugin-sdk/server/targets'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { textList } from '@auto-mas/plugin-sdk/server/adapters'
 import { optionalText, requiredText, runObservedProcess } from '../../shared/game-plugins/native.ts'
@@ -57,29 +58,28 @@ async function stopBetterGi(command: string, signal: AbortSignal) {
   }
 }
 
-async function runningGamePaths(signal: AbortSignal) {
-  const names = gameProcesses.map(name => `'${name}'`).join(',')
-  const out = await powershell(`Get-Process -Name ${names} -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }`, {}, signal)
-  return out.split(/\r?\n/u).map(line => line.trim()).filter(Boolean)
+async function closeGames(signal: AbortSignal) {
+  if (process.platform !== 'win32') return
+  await powershell(`Get-Process -Name ${gameProcesses.map(name => `'${name}'`).join(',')} -ErrorAction SilentlyContinue | Stop-Process -Force`, {}, signal)
 }
 
-const samePath = (a: string, b: string) => a.replaceAll('/', '\\').toLowerCase() === b.replaceAll('/', '\\').toLowerCase()
-
-async function closeGame(signal: AbortSignal) {
-  const names = gameProcesses.map(name => `'${name}'`).join(',')
-  await powershell(`Get-Process -Name ${names} -ErrorAction SilentlyContinue | Stop-Process -Force`, {}, signal)
-}
-
-/** Starts the account's own client when the account has one. BetterGI attaches to a running game. */
-async function ensureGame(path: string, log: (line: string) => void, signal: AbortSignal) {
-  const running = await runningGamePaths(signal)
-  if (running.some(item => samePath(item, path))) { log('原神已在运行，跳过启动游戏'); return }
-  if (running.length) { log('运行中的原神客户端与该账号配置不一致，正在关闭'); await closeGame(signal); await new Promise(resolve => setTimeout(resolve, 1500)) }
-  log(`正在启动原神：${basename(path)}`)
-  const child = spawn(path, [], { detached: true, stdio: 'ignore', shell: false, cwd: join(path, '..') })
-  await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
-  child.unref()
-  await new Promise(resolve => setTimeout(resolve, 3000))
+/** Before the host launches the selected client, other Genshin clients must go: BetterGI attaches to whichever one is running. */
+export async function closeOtherGames(plan: TargetPlan, options: TargetRunOptions) {
+  const target = plan.game?.windowExecutable ?? plan.game?.command
+  if (process.platform !== 'win32' || !target) return
+  // A bare file name matches by image name, like the host does.
+  const script = [
+    '$ErrorActionPreference = "SilentlyContinue"',
+    '$target = $env:MAS_GAME.Replace("/", "\\")',
+    '$bare = -not $target.Contains("\\")',
+    `$others = Get-Process -Name ${gameProcesses.map(name => `'${name}'`).join(',')} | Where-Object {`,
+    '  if ($bare) { ($_.ProcessName + ".exe") -ne $target } else { !$_.Path -or $_.Path -ne $target } }',
+    'if ($others) { $others | Stop-Process -Force; "closed" }',
+    'exit 0',
+  ].join('\n')
+  if (!(await powershell(script, { MAS_GAME: target }, options.signal)).trim()) return
+  options.log('运行中的原神客户端与所选游戏配置不一致，已关闭')
+  await new Promise(resolve => setTimeout(resolve, 1500))
 }
 
 const exists = (path: string) => stat(path).then(() => true, () => false)
@@ -182,7 +182,6 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
 
     try {
       options.signal.throwIfAborted()
-      const gamePath = optionalText(account, 'gamePath')
       const credentials = await accountCredentials(account, options.credentials)
 
       // Account switch through BetterGI's own script. The MAS-side OCR switch of the original is not available.
@@ -195,7 +194,6 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
           await stopBetterGi(command, options.signal)
           if (!present && await rebuildRepositoryIfCheckoutFailed(root, script.id)) log('切换账号脚本上一轮仍未检出，已清理本地脚本仓库，由 BetterGI 启动时重建')
           await writeSwitchGroup(root, switchSettings(credentials.gameAccount, credentials.gamePassword, accountServer(account), optionalText(account, 'uid')), session)
-          if (gamePath) await ensureGame(gamePath, log, options.signal)
           const timeout = AbortSignal.timeout(switchTimeoutMs)
           try {
             await phase(['--startGroups', switchGroupName], { success: new RegExp(`配置组 "${switchGroupName}" 执行结束`, 'u'), failure: /执行配置组任务时失败|任务启动失败|\[FTL\]/u },
@@ -213,7 +211,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
           report.action('switch-account', '切换账号', 'failed', error instanceof Error ? error.message : String(error))
           throw new Error(`切换账号失败，已中止任务：${error instanceof Error ? error.message : error}`, { cause: error })
         }
-      } else if (gamePath) await ensureGame(gamePath, log, options.signal)
+      }
 
       const groups = textList(account.groups)
       const useProfile = !groups.length
@@ -293,8 +291,10 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
     } finally {
       const quiet = new AbortController().signal
       await stopBetterGi(command, quiet).catch(() => undefined)
+      // Without a selected game profile BetterGI started the game itself and the host closes nothing (docs/contracts/targets.md §2.10),
+      // so the game is closed here, as the original did by default. With a profile the host applies the close policy.
+      if (options.target?.kind !== 'pc') await closeGames(quiet).catch(() => undefined)
       // BetterGI has exited here, so the host can safely undo this run's configuration changes once the run returns.
-      if (config.closeGame !== false) await closeGame(quiet).catch(() => undefined)
       try {
         const result = report.result(outcome, extra)
         if (result) options.result?.(result)
