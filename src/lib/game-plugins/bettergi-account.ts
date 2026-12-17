@@ -1,8 +1,9 @@
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { parse } from 'jsonc-parser'
-import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
+import type { Field, FieldOption, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { optionalText } from '../../shared/game-plugins/native.ts'
+import { autoStrategyName } from './bettergi-options.ts'
 import { settings as oneDragonSettings, settingNumberMax, settingTextLength } from './bettergi-queue.ts'
 import { isSealed, type ManagedFiles, type RunCredentials } from '@auto-mas/plugin-sdk/server/adapters'
 
@@ -24,6 +25,14 @@ export const overrideFieldKey = (key: string) => commonOverrides.includes(key as
   ? key.charAt(0).toLowerCase() + key.slice(1) : `od_${key}`
 
 const unset = { label: '不覆盖', value: '' }
+/** Overrides picked from the BetterGI install; values outside the list stay allowed (docs/contracts/options.md §3.2). */
+const sourcedOverrides: Record<string, { source: string; options: FieldOption[] }> = {
+  AutoBossStrategyName: { source: 'bettergi.strategies', options: [unset, { label: '按队伍匹配', value: autoStrategyName }] },
+  DomainName: { source: 'bettergi.domains', options: [unset] },
+}
+const sourcedField = (key: string): Pick<Field, 'kind' | 'source' | 'sourceBy' | 'allowCustom' | 'options'> =>
+  ({ kind: 'select', source: sourcedOverrides[key].source, sourceBy: 'scriptId', allowCustom: true, options: sourcedOverrides[key].options })
+
 export const credentialsSection = '登录凭证'
 const teamSection = '队伍与策略覆盖'
 const overrideSection = (section: string) => `一条龙覆盖 · ${section}`
@@ -33,11 +42,12 @@ function overrideFields(): Field[] {
   const common: Field[] = [
     { key: overrideFieldKey('DailyRewardPartyName'), label: '每日奖励队伍', section: teamSection, maxLength: settingTextLength },
     { key: overrideFieldKey('PartyName'), label: '通用战斗队伍', section: teamSection, maxLength: settingTextLength, hint: '同时用于秘境、地脉花、幽境危战和首领讨伐。' },
-    { key: overrideFieldKey('AutoBossStrategyName'), label: '通用战斗策略', section: teamSection, maxLength: settingTextLength },
+    { key: overrideFieldKey('AutoBossStrategyName'), label: '通用战斗策略', section: teamSection, ...sourcedField('AutoBossStrategyName') },
   ]
   const rest = Object.entries(oneDragonSettings).filter(([key]) => !commonOverrides.includes(key as never)).map(([key, setting]): Field => {
     const base = { key: overrideFieldKey(key), label: setting.label, section: overrideSection(setting.section) }
     if (setting.kind === 'boolean') return { ...base, kind: 'select', options: [unset, { label: '开启', value: 'true' }, { label: '关闭', value: 'false' }] }
+    if (Object.hasOwn(sourcedOverrides, key)) return { ...base, ...sourcedField(key) }
     if (setting.kind === 'number') return { ...base, kind: 'number', min: setting.min, max: setting.max ?? settingNumberMax, step: 1, hint: '留空不覆盖' }
     if (setting.options) return { ...base, kind: 'select', options: [unset, ...setting.options.map(value => ({ label: value, value }))] }
     return { ...base, maxLength: settingTextLength }
@@ -87,6 +97,12 @@ export async function prepareBetterGiAccount(input: Input): Promise<Input> {
   const uid = text(output.uid, 'UID', 20)
   if (uid && !/^\d{6,12}$/u.test(uid)) throw new Error('UID 必须是 6 到 12 位数字')
   output.uid = uid
+  // Sourced overrides are selects that accept custom names, so the host does not check their length.
+  for (const key of Object.keys(sourcedOverrides)) {
+    const field = overrideFieldKey(key)
+    const label = accountBattleFields.find(item => item.key === field)!.label
+    if (output[field] !== undefined) output[field] = text(output[field], label, settingTextLength)
+  }
   for (const key of ['plan', 'teams'] as const) {
     const value = output[key]
     if (typeof value !== 'string' || !value.trim()) { delete output[key]; continue }

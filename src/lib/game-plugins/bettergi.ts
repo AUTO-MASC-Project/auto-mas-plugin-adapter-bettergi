@@ -1,20 +1,23 @@
 import { join } from 'node:path'
 import { textList, type AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
 import { nativeConfigurationComponents, readNativeConfigurationFile } from '@auto-mas/plugin-sdk/server/native-config'
-import { profileOption, profilesIn } from '@auto-mas/plugin-sdk/server/profile-options'
+import type { OptionContext } from '@auto-mas/plugin-sdk/server/option-sources'
+import { profileOption, profilesIn, profileSource } from '@auto-mas/plugin-sdk/server/profile-options'
 import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { configName, executableField, existingPath, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { accountBattleFields, accountSections, accountSwitchFields, builtinTasks, prepareBetterGiAccount, servers } from './bettergi-account.ts'
+import { betterGiDomains, betterGiStrategies, domainCatalogFile, strategyWatch } from './bettergi-options.ts'
 import { betterGiObserver } from './bettergi-report.ts'
 import { betterGiIdle, betterGiRunner, closeOtherGames } from './bettergi-run.ts'
 
 const betterGiProgram = (input: Input) => prepareExecutable(input, 'BetterGI.exe', ['bettergi.exe'])
 const profilesDirectory = (path: string) => join(path, 'User', 'OneDragon')
-
-export async function betterGiProfiles(input: Input) { return profilesIn(profilesDirectory((await betterGiProgram(input)).installRoot)) }
+const groupsDirectory = (path: string) => join(path, 'User', 'ScriptGroup')
+/** The BetterGI install of the form's script (docs/contracts/options.md §2.3: `config` carries the unsaved command too). */
+const installRoot = async ({ config }: OptionContext) => (await betterGiProgram(config)).installRoot
 
 async function groupOptions(root: string) {
-  const directory = join(root, 'User', 'ScriptGroup')
+  const directory = groupsDirectory(root)
   const files = await profilesIn(directory)
   const groups = new Map<string, number>()
   for (const { value } of files) {
@@ -29,10 +32,6 @@ async function groupOptions(root: string) {
   }
   return [...groups].filter(([, count]) => count === 1)
     .map(([value]) => ({ value, label: value })).sort((a, b) => a.label.localeCompare(b.label))
-}
-
-export async function betterGiGroups(input: Input) {
-  return groupOptions((await betterGiProgram(input)).installRoot)
 }
 
 export async function betterGiNativeConfiguration(config: Input, input: Input) {
@@ -127,7 +126,33 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
     summary: 'BetterGI 一条龙队列由插件自带的编辑器编辑',
     reason: '编辑器要读取所选档案的原生一条龙配置，并提供可拖动排序、可逐项开关的任务列表，声明式字段表达不了。',
     scope: ['queue'],
+  }, {
+    kind: 'option.local-format',
+    summary: '秘境名称的选项读取 BetterGI 安装目录中的传送点数据 GameTask/AutoTrackPath/Assets/tp.json，BetterGI 更新后可能暂时读不出来',
+    reason: 'BetterGI 没有公开的秘境列表，它自己也是从 tp.json 按秘境类型筛选秘境名称。',
+    scope: ['bettergi.domains'],
+  }, {
+    kind: 'option.hardcoded',
+    summary: '合成台地区和冒险家协会地区的选项写在插件里，账号覆盖和一条龙队列编辑器都用这份列表，游戏新增地区后需要更新插件',
+    reason: 'BetterGI 的地区列表写在它的界面代码里，安装目录中没有可读的数据文件。',
+    scope: ['od_CraftingBenchCountry', 'od_AdventurersGuildCountry', 'CraftingBenchCountry', 'AdventurersGuildCountry'],
   }],
+  optionSources: {
+    'bettergi.profiles': profileSource(async context => profilesDirectory(await installRoot(context))),
+    'bettergi.groups': {
+      cache: { key: installRoot, watch: async context => [groupsDirectory(await installRoot(context))] },
+      resolve: async context => groupOptions(await installRoot(context)),
+    },
+    'bettergi.domains': {
+      localFormat: true,
+      cache: { key: installRoot, watch: async context => [domainCatalogFile(await installRoot(context))] },
+      resolve: async context => betterGiDomains(await installRoot(context)),
+    },
+    'bettergi.strategies': {
+      cache: { key: installRoot, watch: async context => strategyWatch(await installRoot(context)) },
+      resolve: async context => betterGiStrategies(await installRoot(context)),
+    },
+  },
   observeLog: () => betterGiObserver(),
   fromLegacy: betterGiFromLegacy,
   scriptFields: [executableField('BetterGI.exe'), profileOption('profile', '默认一条龙配置名称', 'bettergi.profiles', 'command', true)],

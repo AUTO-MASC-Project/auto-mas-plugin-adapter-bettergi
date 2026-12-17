@@ -14,6 +14,11 @@ async function readQueue(input, signal) {
 }
 
 const sectionOrder = ['日常奖励', '秘境', '首领讨伐']
+// Settings picked from the BetterGI install (docs/contracts/options.md §3.2); names outside the list stay allowed.
+const sourced = {
+  DomainName: { source: 'bettergi.domains', options: [] },
+  AutoBossStrategyName: { source: 'bettergi.strategies', options: [{ label: '按队伍匹配', value: '根据队伍自动选择' }] },
+}
 const sectionHints = {
   日常奖励: '合成树脂、冒险家协会和每日奖励使用的地区与队伍。',
   秘境: '自动秘境的目标、队伍和树脂保留。',
@@ -44,16 +49,21 @@ export function mount(element, initialContext) {
       if (!fields.length) return []
       return [{
         type: 'fields', title: section, description: sectionHints[section], collapsed: section !== sectionOrder[0],
-        fields: fields.map(field => ({
+        fields: fields.map(field => Object.hasOwn(sourced, field.key) ? {
+          key: field.key, label: field.label, kind: 'select', hint: field.hint, allowCustom: true, clearable: true,
+          ...sourced[field.key], sourceValues: { scriptId: context.scriptId },
+        } : {
           key: field.key, label: field.label, kind: field.kind, options: field.options, hint: field.hint,
           ...(field.kind === 'number' ? { min: field.min, max: field.max ?? 2147483647 } : {}),
           ...(field.kind === 'text' && !field.options ? { maxLength: 160 } : {}),
-        })),
+        }),
         values: Object.fromEntries(fields.map(field => [field.key, patch[field.key] ?? field.value])),
         onChange(values, valid) {
           for (const field of fields) {
-            if (values[field.key] === field.value) delete patch[field.key]
-            else patch[field.key] = values[field.key]
+            // A cleared select reports no value; the profile stores an empty name.
+            const value = Object.hasOwn(sourced, field.key) ? values[field.key] ?? '' : values[field.key]
+            if (value === field.value) delete patch[field.key]
+            else patch[field.key] = value
           }
           invalid = !valid
           emit()
