@@ -117,6 +117,14 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
     close: 'always',
     beforeLaunch: closeOtherGames,
   },
+  notices: [
+    { key: 'fatal', title: 'BetterGI 致命错误', level: 'error' },
+    { key: 'party', title: '战斗队伍未找到', level: 'warning' },
+    { key: 'combat-script', title: '缺少战斗脚本', level: 'warning' },
+    { key: 'back-to-main', title: '未能返回主界面', level: 'warning' },
+    { key: 'task-lock', title: '任务启动失败', level: 'error' },
+    { key: 'missing', title: '战斗任务未执行', level: 'error' },
+  ],
   exceptions: [{
     kind: 'isolation.tool-state',
     summary: '切换账号时在 BetterGI 的脚本仓库中订阅 SwitchAccountMultipleMode 脚本；脚本仓库检出失败时会删除本地仓库以便重新检出。订阅和下载的脚本会保留。',

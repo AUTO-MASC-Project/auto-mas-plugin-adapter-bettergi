@@ -1,4 +1,5 @@
 import type { AdapterTaskEvent, LogObserver, RunNotice, RunResult } from '@auto-mas/plugin-sdk/server/run-lifecycle'
+import type { NoticeLevel } from '@auto-mas/plugin-sdk/server/notifications/service'
 
 export type Phase = 'switch' | 'execution' | 'dragon'
 type Step = { id: string; label: string; phase: Phase; state: 'started' | 'completed' | 'failed' | 'skipped'; message?: string; warning?: string; fatal?: boolean }
@@ -82,10 +83,11 @@ export class RunReport {
     step.warning = step.warning ? step.warning.includes(text) ? step.warning : `${step.warning}；${text}` : text
   }
 
-  private hint(key: string, title: string, text: string, failed = false) {
-    if (this.hints.has(key)) return
-    this.hints.set(key, text)
-    this.options.notice?.({ key, title, text, failed })
+  private hint(key: string, title: string, body: string, level: NoticeLevel, instance?: string) {
+    const id = instance === undefined ? key : `${key}:${instance}`
+    if (this.hints.has(id)) return
+    this.hints.set(id, body)
+    this.options.notice?.({ key, instance, level, title, body })
   }
 
   line(raw: string) {
@@ -94,7 +96,7 @@ export class RunReport {
       this.loggerName = raw.slice(raw.lastIndexOf(' ') + 1)
       this.pendingError = !!this.current && (raw.includes('[ERR]') || raw.includes('[FTL]'))
       this.pendingFatal = raw.includes('[FTL]') || (raw.includes('[ERR]') && this.loggerName.endsWith('.TaskRunner'))
-      if (raw.includes('[FTL]')) this.hint('fatal', 'BetterGI 出现致命错误', 'BetterGI 日志出现 [FTL]，进程可能已崩溃', true)
+      if (raw.includes('[FTL]')) this.hint('fatal', 'BetterGI 出现致命错误', 'BetterGI 日志出现 [FTL]，进程可能已崩溃', 'error')
       return
     }
     const line = raw.trim()
@@ -118,15 +120,15 @@ export class RunReport {
     const roles = /识别到的队伍角色[:：]\s*"([^"]+)"/u.exec(line)
     if (roles) this.roles = roles[1].trim()
     if (line.includes('未找到队伍') || line.includes('Sequence contains no elements')) {
-      if (this.partyName) this.hint(`party:${this.partyName}`, '战斗队伍未找到', `战斗队伍“${this.partyName}”在游戏内队伍列表中未找到，请核对账号的队伍配置`, true)
+      if (this.partyName) this.hint('party', '战斗队伍未找到', `战斗队伍“${this.partyName}”在游戏内队伍列表中未找到，请核对账号的队伍配置`, 'warning', this.partyName)
     }
     if (line.includes('未匹配到任何战斗脚本')) {
-      this.hint('combat-script', '缺少战斗脚本', `${this.roles ? `队伍“${this.roles}”` : '当前队伍'}在 BetterGI 自动战斗里没有匹配的脚本，进副本后无法开打；请为该队伍配置脚本`)
+      this.hint('combat-script', '缺少战斗脚本', `${this.roles ? `队伍“${this.roles}”` : '当前队伍'}在 BetterGI 自动战斗里没有匹配的脚本，进副本后无法开打；请为该队伍配置脚本`, 'warning')
     }
     if (line.includes('未能返回主界面')) {
-      this.hint('back-to-main', '未能返回主界面', '切换队伍失败，游戏停在副本或子界面，后续领奖等步骤可能没有完成')
+      this.hint('back-to-main', '未能返回主界面', '切换队伍失败，游戏停在副本或子界面，后续领奖等步骤可能没有完成', 'warning')
     }
-    if (line.includes('任务启动失败')) this.hint('task-lock', '任务启动失败', 'BetterGI 任务启动失败，多半是残留进程占用了任务锁', true)
+    if (line.includes('任务启动失败')) this.hint('task-lock', '任务启动失败', 'BetterGI 任务启动失败，多半是残留进程占用了任务锁', 'error')
     if (line === '一条龙和配置组任务结束') this.complete = true
   }
 
@@ -185,7 +187,7 @@ export class RunReport {
       else { this.steps.push({ id, label, phase: this.phase, state: 'failed', message: rest }); this.options.emit?.({ id, label, status: 'failed', message: rest }) }
     } else if (kind === 'MISSING_CONFIG') {
       const message = rest || '必填配置缺失'
-      this.hint(`missing:${uid}`, '战斗任务未执行', `${label}：${message}`, true)
+      this.hint('missing', '战斗任务未执行', `${label}：${message}`, 'error', uid)
       if (open) this.end(open, 'failed', message)
       else { this.steps.push({ id, label, phase: this.phase, state: 'failed', message }); this.options.emit?.({ id, label, status: 'failed', message }) }
     }
