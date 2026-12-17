@@ -9,13 +9,12 @@ export type CombatTask = typeof combatTasks[number]
 export const executionGroup = 'MAS一条龙'
 export const executionScript = 'MASOneDragon'
 export const builtinStrategy = '根据队伍自动选择'
-const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 const resinKeys = ['specifyResinUse', 'originalResinUseCount', 'condensedResinUseCount', 'transientResinUseCount', 'fragileResinUseCount', 'resinPriorityList']
 const settingKeys: Record<CombatTask, ReadonlySet<string>> = {
-  自动秘境: new Set(['partyName', 'domainName', 'sundaySelectedValue', 'weeklyDomainEnabled', 'autoArtifactSalvage', 'maxArtifactStar',
-    'rewardRecognitionEnabled', ...resinKeys, 'combatStrategyPath', 'domainRoundNum', 'weeklyDomain']),
-  自动地脉花: new Set(['isResinExhaustionMode', 'openModeCountMin', 'count', 'country', 'leyLineOutcropType', 'team', 'timeout', 'weeklyLeyLine',
-    'useFragileResin', 'useTransientResin', 'leyLineDailyEnabled', 'friendshipTeam', 'combatStrategyPath']),
+  自动秘境: new Set(['partyName', 'domainName', 'sundaySelectedValue', 'autoArtifactSalvage', 'maxArtifactStar',
+    'rewardRecognitionEnabled', ...resinKeys, 'combatStrategyPath', 'domainRoundNum']),
+  自动地脉花: new Set(['isResinExhaustionMode', 'openModeCountMin', 'count', 'country', 'leyLineOutcropType', 'team', 'timeout',
+    'useFragileResin', 'useTransientResin', 'friendshipTeam', 'combatStrategyPath']),
   自动幽境危战: new Set(['bossNum', 'fightTeamName', 'strategyName', 'autoArtifactSalvage', ...resinKeys, 'combatStrategyPath']),
   自动首领讨伐: new Set(['bossName', 'teamName', 'strategyName', 'specifyRunCount', 'runCount', 'useTransientResin', 'useFragileResin',
     'rviveRetryCount', 'returnToStatueAfterEachRound', 'rewardRecognitionEnabled', 'timeout']),
@@ -64,27 +63,66 @@ export function parseTeams(raw: unknown): Team[] {
   })
 }
 
-const dayKey = (now = new Date()) => weekdays[(now.getDay() + 6) % 7]
 const asRecord = (value: unknown): Record<string, any> => record(value) ? value : {}
+const flag = (value: unknown) => value === true || value === 'true' ? true : value === false || value === 'false' ? false : undefined
+const filled = (...values: unknown[]) => values.find(value => value !== undefined && value !== null && value !== '')
+/** Row keys of the old weekly tables, indexed like GameDay.weekday. */
+const legacyDays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 
-function domainTarget(settings: Record<string, any>, day: string) {
-  const weekly = asRecord(settings.weeklyDomain)
-  const today = settings.weeklyDomainEnabled !== false ? asRecord(weekly[day]) : {}
-  return clean(today.domainName) || clean(asRecord(weekly.default).domainName) || clean(settings.domainName)
+/**
+ * Turns an old execution plan whose domain and ley line steps carried `weeklyDomain` / `weeklyLeyLine` tables into one
+ * flat plan per weekday ('0' = Sunday), resolved the way the old execution script did: the day's row, then the table's
+ * `default` row, then the step's own setting; a weekly step runs only on days whose row has `run` on. Returns undefined
+ * when no step used a weekly table.
+ */
+export function legacyWeeklyPlans(raw: unknown): Record<string, string> | undefined {
+  let data: unknown = raw
+  if (typeof raw === 'string') { try { data = JSON.parse(raw) } catch { throw new Error('执行计划不是有效的 JSON') } }
+  const wrapper = record(data) ? data : undefined
+  const list = wrapper ? wrapper.steps : data
+  if (!Array.isArray(list)) throw new Error('执行计划需要包含 steps 数组')
+  const weeklyDomain = (step: Record<string, any>) => flag(step.weeklyDomainEnabled) !== false && record(step.weeklyDomain)
+  const weeklyLeyLine = (step: Record<string, any>) => flag(step.leyLineDailyEnabled) === false && record(step.weeklyLeyLine)
+  const settingsOf = (item: unknown) => asRecord(asRecord(item).settings)
+  if (!list.some(item => weeklyDomain(settingsOf(item)) || weeklyLeyLine(settingsOf(item)))) return undefined
+  const legacyKeys = ['weeklyDomainEnabled', 'weeklyDomain', 'leyLineDailyEnabled', 'weeklyLeyLine']
+  const days: Record<string, string> = {}
+  legacyDays.forEach((day, weekday) => {
+    const steps = list.map(item => {
+      if (!record(item)) return item
+      const old = settingsOf(item)
+      const settings: Record<string, any> = Object.fromEntries(Object.entries(old).filter(([key]) => !legacyKeys.includes(key)))
+      let enabled = item.enabled
+      const base = baseTask(clean(item.name))
+      const table = base === '自动秘境' && weeklyDomain(old) ? old.weeklyDomain : base === '自动地脉花' && weeklyLeyLine(old) ? old.weeklyLeyLine : undefined
+      if (table) {
+        const row = asRecord(table[day]), fallback = asRecord(table.default)
+        const pick = (column: string, key: string) => {
+          const value = filled(row[column], fallback[column], old[key])
+          if (value === undefined) delete settings[key]
+          else settings[key] = value
+        }
+        if (flag(row.run) !== true) enabled = false
+        if (base === '自动秘境') {
+          for (const [column, key] of [['domainName', 'domainName'], ['partyName', 'partyName'], ['reward', 'sundaySelectedValue'], ['strategy', 'combatStrategyPath']]) pick(column, key)
+        } else {
+          for (const [column, key] of [['country', 'country'], ['type', 'leyLineOutcropType'], ['team', 'team'], ['strategy', 'combatStrategyPath']]) pick(column, key)
+        }
+      }
+      return { ...item, enabled, settings }
+    })
+    days[String(weekday)] = JSON.stringify(wrapper ? { ...wrapper, steps } : { version: 1, steps })
+  })
+  return days
 }
 
-function leylineTarget(settings: Record<string, any>, day: string) {
-  let country: string, type: string
-  if (settings.leyLineDailyEnabled !== false) {
-    country = clean(settings.country); type = clean(settings.leyLineOutcropType)
-  } else {
-    const weekly = asRecord(settings.weeklyLeyLine)
-    const today = asRecord(weekly[day])
-    if (today.run !== true) return undefined
-    const fallback = asRecord(weekly.default)
-    const pick = (row: string, step: string) => clean(today[row]) || clean(fallback[row]) || clean(settings[step])
-    country = pick('country', 'country'); type = pick('type', 'leyLineOutcropType')
-  }
+/** Whether an execution plan still relies on the removed weekly domain / ley line tables. */
+export function usesWeeklyTables(raw: unknown): boolean {
+  try { return legacyWeeklyPlans(raw) !== undefined } catch { return false }
+}
+
+function leylineTarget(settings: Record<string, any>) {
+  const country = clean(settings.country), type = clean(settings.leyLineOutcropType)
   return country && type ? { country, type } : undefined
 }
 
@@ -95,15 +133,15 @@ function sceneHit(scene: string, condition: Record<string, any>, target: Record<
 }
 
 /** Fills the highest-priority team and strategy overrides that the execution script reads. Returns how many steps were matched. */
-export function applyTeams(steps: PlanStep[], teams: Team[], day = dayKey(), pick = (count: number) => randomInt(count)) {
+export function applyTeams(steps: PlanStep[], teams: Team[], pick = (count: number) => randomInt(count)) {
   let matched = 0
   for (const step of steps) {
     const base = baseTask(step.name)
     const scene = base === '自动秘境' ? 'domain' : base === '自动地脉花' ? 'leyline' : base === '自动首领讨伐' ? 'boss' : undefined
     if (!scene) continue
     const target: Record<string, string> | undefined = scene === 'domain'
-      ? (domainTarget(step.settings, day) ? { domain: domainTarget(step.settings, day) } : undefined)
-      : scene === 'leyline' ? leylineTarget(step.settings, day)
+      ? (clean(step.settings.domainName) ? { domain: clean(step.settings.domainName) } : undefined)
+      : scene === 'leyline' ? leylineTarget(step.settings)
         : clean(step.settings.bossName) ? { boss: clean(step.settings.bossName) } : undefined
     if (!target) continue
     const hits = teams.filter(team => team.enabled && Array.isArray(team.scenes[scene])

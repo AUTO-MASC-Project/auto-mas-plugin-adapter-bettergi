@@ -5,7 +5,8 @@ import type { OptionContext } from '@auto-mas/plugin-sdk/server/option-sources'
 import { profileOption, profilesIn, profileSource } from '@auto-mas/plugin-sdk/server/profile-options'
 import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { configName, executableField, existingPath, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
-import { accountBattleFields, accountSections, accountSwitchFields, builtinTasks, prepareBetterGiAccount, servers } from './bettergi-account.ts'
+import { accountBattleFields, accountClock, accountSections, accountSwitchFields, builtinTasks, prepareBetterGiAccount, servers } from './bettergi-account.ts'
+import { betterGiImporters, betterGiPlanFromLegacy } from './bettergi-importers.ts'
 import { betterGiDomains, betterGiStrategies, domainCatalogFile, strategyWatch } from './bettergi-options.ts'
 import { betterGiObserver } from './bettergi-report.ts'
 import { betterGiIdle, betterGiRunner, closeOtherGames } from './bettergi-run.ts'
@@ -90,7 +91,7 @@ export function betterGiFromLegacy(legacy: { type: string; config: Input }, scop
   set('autoBossStrategyName', text(dragon.AutoBossStrategyName))
   if (typeof dragon.UseExecutionLayer === 'boolean') result.useExecutionLayer = dragon.UseExecutionLayer
   if (typeof dragon.IfUseTeams === 'boolean') result.useTeams = dragon.IfUseTeams
-  for (const [key, source] of [['plan', dragon.Plan], ['teams', dragon.Teams]] as const) {
+  for (const [key, source] of [['executionPlan', dragon.Plan], ['teams', dragon.Teams]] as const) {
     if (typeof source !== 'string' || !source.trim() || source.length > 200_000) continue
     try { JSON.parse(source); result[key] = source } catch { /* keep the form empty */ }
   }
@@ -133,9 +134,9 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
     scope: ['bettergi.domains'],
   }, {
     kind: 'option.hardcoded',
-    summary: '合成台地区和冒险家协会地区的选项写在插件里，账号覆盖和一条龙队列编辑器都用这份列表，游戏新增地区后需要更新插件',
-    reason: 'BetterGI 的地区列表写在它的界面代码里，安装目录中没有可读的数据文件。',
-    scope: ['od_CraftingBenchCountry', 'od_AdventurersGuildCountry', 'CraftingBenchCountry', 'AdventurersGuildCountry'],
+    summary: '合成台地区、冒险家协会地区、地脉花类型和地脉花地区的选项写在插件里，账号覆盖和一条龙队列编辑器都用这份列表，游戏新增地区后需要更新插件',
+    reason: 'BetterGI 的地区和地脉花类型列表写在它的界面代码里，安装目录中没有可读的数据文件。',
+    scope: ['od_CraftingBenchCountry', 'od_AdventurersGuildCountry', 'CraftingBenchCountry', 'AdventurersGuildCountry', 'leyLineOutcropType', 'leyLineCountry'],
   }],
   optionSources: {
     'bettergi.profiles': profileSource(async context => profilesDirectory(await installRoot(context))),
@@ -155,6 +156,8 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
   },
   observeLog: () => betterGiObserver(),
   fromLegacy: betterGiFromLegacy,
+  gameClock: accountClock,
+  plans: { importers: betterGiImporters(betterGiNativeConfiguration), fromLegacy: betterGiPlanFromLegacy },
   scriptFields: [executableField('BetterGI.exe'), profileOption('profile', '默认一条龙配置名称', 'bettergi.profiles', 'command', true)],
   accountFields: [
     { ...profileOption('profile', '一条龙档案', 'bettergi.profiles', 'scriptId'), section: '运行内容', hint: '留空使用托管配置的默认档案。' },

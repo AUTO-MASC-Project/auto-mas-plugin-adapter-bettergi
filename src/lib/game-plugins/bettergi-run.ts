@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { applyEdits, modify, parse } from 'jsonc-parser'
 import type { Adapter, Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { ManagedFiles } from '@auto-mas/plugin-sdk/server/adapters'
-import type { RunOptions, TargetRunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
+import { NonRetryableError, type RunOptions, type TargetRunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { TargetPlan } from '@auto-mas/plugin-sdk/server/targets'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { textList } from '@auto-mas/plugin-sdk/server/adapters'
@@ -16,7 +16,7 @@ import {
 } from './bettergi-account.ts'
 import {
   applyTeams, baseTask, builtinStrategy, combatProject, combatSteps, combatTasks, executionGroup, executionScript, normalizeStrategies,
-  parsePlan, parseTeams, resolveStrategyPath, strategyExists,
+  parsePlan, parseTeams, resolveStrategyPath, strategyExists, usesWeeklyTables,
 } from './bettergi-plan.ts'
 import { RunReport } from './bettergi-report.ts'
 import { readBetterGiQueue, settings as oneDragonSettings, validSetting } from './bettergi-queue.ts'
@@ -26,6 +26,7 @@ const switchTimeoutMs = 600_000
 const hardFailure = /\[FTL\]|任务启动失败/u
 const groupFailure = /执行配置组任务时失败|任务启动失败|\[FTL\]|MAS_PLAN_FAIL/u
 const stale = 6 * 3600_000
+const oneDragonDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 
 export type DragonLaunch = (config: Input, account: Input) => Promise<{ command: string; cwd: string; args: string[]; logs: { directory: string; filenames: RegExp; success: RegExp; failure?: RegExp } }>
 
@@ -83,6 +84,7 @@ export async function closeOtherGames(plan: TargetPlan, options: TargetRunOption
 }
 
 const exists = (path: string) => stat(path).then(() => true, () => false)
+const optionalStepText = (value: unknown) => typeof value === 'string' ? value.trim() : ''
 
 function overrides(account: Input) {
   const out: Input = {}
@@ -121,11 +123,13 @@ async function materializeProfile(root: string, base: string, account: Input, ex
   const values = overrides(account)
   for (const [key, value] of Object.entries(values)) set([key], value)
   if (typeof values.PartyName === 'string' && values.PartyName && values.AutoBossTeamName === undefined) set(['AutoBossTeamName'], values.PartyName)
-  const weekly = parse(text) as Input
-  for (const [table, key, value] of [['weeklyDomain', 'partyName', values.PartyName], ['weeklyLeyLine', 'team', values.PartyName],
-    ['weeklyDomain', 'strategy', values.AutoBossStrategyName], ['weeklyLeyLine', 'strategy', values.AutoBossStrategyName]] as const) {
-    const row = (weekly[table] as Input | undefined)?.default
-    if (value && row && typeof row === 'object') set([table, 'default', key], value)
+  // MASC plans decide the day (docs/contracts/plans.md §2.1 rule 5): BetterGI's own weekly domain table is off, ley line
+  // outcrops run every day (all LeyLineRun* off), and the day's type and region come from the global config the run writes.
+  set(['WeeklyDomainEnabled'], false)
+  for (const day of oneDragonDays) {
+    set([`LeyLineRun${day}`], false)
+    set([`LeyLine${day}Type`], '')
+    set([`LeyLine${day}Country`], '')
   }
   const file = join(directory, `${name}.json`)
   await session.track(file)
@@ -218,8 +222,13 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
       const profile = optionalText(account, 'profile') || optionalText(config, 'profile')
 
       // Execution layer: the four combat tasks run in their own BetterGI process, driven by the plan.
-      const plan = parsePlan(account.plan)
+      const plan = parsePlan(account.executionPlan)
       const layer = useProfile && account.useExecutionLayer !== false && plan.length > 0
+      // The weekly tables are no longer read; running without them would run those steps every day with other settings.
+      if (layer && usesWeeklyTables(account.executionPlan)) {
+        throw new NonRetryableError('执行计划里还有按星期的秘境或地脉花设置，MASC 已不再按星期切换执行计划。'
+          + '请在计划表的「导入」中使用「从执行计划导入按星期的秘境与地脉花」生成计划并绑定，再从执行计划中删除这些按星期的设置。')
+      }
       let disabled: string[] = []
       try { const list = account.disabledTasks; disabled = typeof list === 'string' ? JSON.parse(list || '[]') : Array.isArray(list) ? list : [] } catch { disabled = [] }
       const excluded = new Set<string>(disabled)
@@ -230,6 +239,8 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
       if (account.dropStatistics !== false) leaves.push([['autoDomainConfig', 'rewardRecognitionEnabled'], true])
       const party = optionalText(account, 'partyName')
       if (party) leaves.push([['autoLeyLineOutcropConfig', 'team'], party], [['autoStygianOnslaughtConfig', 'fightTeamName'], party])
+      const leyLine = { leyLineOutcropType: optionalText(account, 'leyLineOutcropType'), country: optionalText(account, 'leyLineCountry') }
+      for (const [key, value] of Object.entries(leyLine)) if (value) leaves.push([['autoLeyLineOutcropConfig', key], value])
       if (strategy && await strategyExists(root, strategy)) {
         for (const keys of [['autoFightConfig', 'strategyName'], ['autoLeyLineOutcropConfig', 'fightConfig', 'strategyName'], ['autoStygianOnslaughtConfig', 'strategyName'], ['autoBossConfig', 'strategyName']]) leaves.push([keys, strategy])
       } else if (strategy) log(`战斗策略“${strategy}”在 BetterGI 的 User/AutoFight 中不可用，已忽略`)
@@ -237,6 +248,11 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
 
       if (layer) {
         const steps = combatSteps(plan, disabled)
+        // Ley line steps without their own type or region take the account's (possibly planned) values.
+        for (const step of steps) {
+          if (baseTask(step.name) !== '自动地脉花') continue
+          for (const [key, value] of Object.entries(leyLine)) if (value && !optionalStepText(step.settings[key])) step.settings[key] = value
+        }
         if (account.useTeams === true) {
           const matched = applyTeams(steps, parseTeams(account.teams))
           if (matched) log(`队伍配置表已为 ${matched} 个战斗步骤选定队伍`)
@@ -269,13 +285,12 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
       let tasks: string[] | undefined
       if (useProfile) {
         if (!profile) throw new Error('请填写一条龙配置名称')
-        if (excluded.size || Object.keys(overrides(account)).length) {
-          const temporary = await materializeProfile(root, profile, account, excluded, log, session)
-          // BetterGI saves the profile it starts as the selected one; the session puts the user's choice back.
-          await session.patch(join(root, 'User', 'config.json'), [[['selectedOneDragonFlowConfigName'], temporary.name]])
-          launchAccount = { ...account, profile: temporary.name }
-          tasks = temporary.taskNames
-        }
+        // Always a per-run copy: it switches off BetterGI's own weekly plan besides applying the account's overrides.
+        const temporary = await materializeProfile(root, profile, account, excluded, log, session)
+        // BetterGI saves the profile it starts as the selected one; the session puts the user's choice back.
+        await session.patch(join(root, 'User', 'config.json'), [[['selectedOneDragonFlowConfigName'], temporary.name]])
+        launchAccount = { ...account, profile: temporary.name }
+        tasks = temporary.taskNames
       }
       if (tasks && !tasks.length) {
         log('一条龙没有启用的任务，已跳过启动 BetterGI')

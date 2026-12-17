@@ -2,6 +2,7 @@ import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { parse } from 'jsonc-parser'
 import type { Field, FieldOption, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
+import { serverClock, type GameClock } from '@auto-mas/plugin-sdk/server/game-clock'
 import { optionalText } from '../../shared/game-plugins/native.ts'
 import { autoStrategyName } from './bettergi-options.ts'
 import { settings as oneDragonSettings, settingNumberMax, settingTextLength } from './bettergi-queue.ts'
@@ -10,6 +11,9 @@ import { isSealed, type ManagedFiles, type RunCredentials } from '@auto-mas/plug
 export const builtinTasks = ['领取邮件', '合成树脂', '自动秘境', '自动地脉花', '自动幽境危战', '自动首领讨伐', '领取尘歌壶奖励', '领取每日奖励'] as const
 export const servers = ['官服', 'B服', '亚服', '欧服', '美服', '港澳台服'] as const
 export type Server = typeof servers[number]
+/** Ley line outcrop types and regions as BetterGI's task settings page lists them (TaskSettingsPageViewModel). */
+export const leyLineTypes = ['启示之花', '藏金之花'] as const
+export const leyLineCountries = ['蒙德', '璃月', '稻妻', '须弥', '枫丹', '纳塔', '挪德卡莱', '至冬'] as const
 
 export const switchGroupName = 'MAS切换账号'
 const scriptFolder = 'SwitchAccountMultipleMode'
@@ -45,14 +49,14 @@ function overrideFields(): Field[] {
     { key: overrideFieldKey('AutoBossStrategyName'), label: '通用战斗策略', section: teamSection, ...sourcedField('AutoBossStrategyName') },
   ]
   const rest = Object.entries(oneDragonSettings).filter(([key]) => !commonOverrides.includes(key as never)).map(([key, setting]): Field => {
-    const base = { key: overrideFieldKey(key), label: setting.label, section: overrideSection(setting.section) }
+    const base = { key: overrideFieldKey(key), label: setting.label, section: overrideSection(setting.section), ...setting.hint ? { hint: setting.hint } : {} }
     if (setting.kind === 'boolean') return { ...base, kind: 'select', options: [unset, { label: '开启', value: 'true' }, { label: '关闭', value: 'false' }] }
     if (Object.hasOwn(sourcedOverrides, key)) return { ...base, ...sourcedField(key) }
     if (setting.kind === 'number') return { ...base, kind: 'number', min: setting.min, max: setting.max ?? settingNumberMax, step: 1, hint: '留空不覆盖' }
     if (setting.options) return { ...base, kind: 'select', options: [unset, ...setting.options.map(value => ({ label: value, value }))] }
     return { ...base, maxLength: settingTextLength }
   })
-  return [...common, ...rest]
+  return [...common, ...rest].map(field => ({ ...field, plannable: true }))
 }
 
 const jsonLength = 200_000
@@ -64,14 +68,19 @@ export const accountSwitchFields: Field[] = ([
   { key: 'uid', label: 'UID', pattern: '\\d{6,12}', patternHint: '6 到 12 位数字', hint: '切换账号后用它确认当前账号，留空则不校验。' },
 ] satisfies Field[]).map(field => ({ ...field, section: credentialsSection }))
 
+const leyLineSection = '地脉花'
+const choices = (values: readonly string[]): FieldOption[] => [unset, ...values.map(value => ({ label: value, value }))]
+
 export const accountBattleFields: Field[] = [
-  { key: 'disabledTasks', label: '本账号跳过的内置任务', kind: 'multiselect', ordered: false, section: taskSection, options: builtinTasks.map(value => ({ label: value, value })), hint: '在所选一条龙档案的基础上为本账号关闭这些任务，不会改动共享档案。' },
+  { key: 'disabledTasks', label: '本账号跳过的内置任务', kind: 'multiselect', ordered: false, section: taskSection, plannable: true, options: builtinTasks.map(value => ({ label: value, value })), hint: '在所选一条龙档案的基础上为本账号关闭这些任务，不会改动共享档案。按星期跳过地脉花等任务时在计划表里设置。' },
   { key: 'dropStatistics', label: '统计掉落', kind: 'boolean', default: true, section: taskSection, hint: '运行期间临时开启秘境和首领讨伐的奖励识别，并在运行结果中汇总掉落。' },
   ...overrideFields(),
-  { key: 'useExecutionLayer', label: '启用战斗执行层', kind: 'boolean', default: true, section: executionSection, hint: '填写执行计划后，秘境、地脉花、幽境危战和首领讨伐按计划由执行层单独运行，一条龙只运行其余任务。' },
-  { key: 'useTeams', label: '启用队伍配置表', kind: 'boolean', default: false, section: executionSection },
-  { key: 'plan', label: '执行计划（JSON）', kind: 'textarea', maxLength: jsonLength, section: executionSection, hint: '格式 {"version":1,"steps":[{"name":"自动秘境","enabled":true,"settings":{"domainName":"…","partyName":"…"}}]}。同一类型可用“自动秘境-副本A”命名多个实例。留空则不使用执行层。' },
-  { key: 'teams', label: '队伍配置表（JSON）', kind: 'textarea', maxLength: jsonLength, section: executionSection, hint: '[{"name":"队伍名","strategy":"策略名","enabled":true,"scenes":{"domain":[{"domain":"秘境名"}],"leyline":[{"country":"地区","type":"类型"}],"boss":[{"boss":"首领名"}]}}]。命中多个队伍时随机选一个，仅对执行计划中的秘境、地脉花、首领讨伐生效。' },
+  { key: 'leyLineOutcropType', label: '地脉花类型', kind: 'select', section: leyLineSection, plannable: true, options: choices(leyLineTypes) },
+  { key: 'leyLineCountry', label: '地脉花地区', kind: 'select', section: leyLineSection, plannable: true, options: choices(leyLineCountries) },
+  { key: 'useExecutionLayer', label: '启用战斗执行层', kind: 'boolean', default: true, section: executionSection, plannable: true, hint: '填写执行计划后，秘境、地脉花、幽境危战和首领讨伐按计划由执行层单独运行，一条龙只运行其余任务。' },
+  { key: 'useTeams', label: '启用队伍配置表', kind: 'boolean', default: false, section: executionSection, plannable: true },
+  { key: 'executionPlan', label: '执行计划（JSON）', kind: 'textarea', maxLength: jsonLength, section: executionSection, plannable: true, hint: '格式 {"version":1,"steps":[{"name":"自动秘境","enabled":true,"settings":{"domainName":"…","partyName":"…"}}]}。同一类型可用“自动秘境-副本A”命名多个实例；启用的步骤每次运行都执行，按星期换秘境或跳过步骤请在计划表里设置。留空则不使用执行层。' },
+  { key: 'teams', label: '队伍配置表（JSON）', kind: 'textarea', maxLength: jsonLength, section: executionSection, plannable: true, hint: '[{"name":"队伍名","strategy":"策略名","enabled":true,"scenes":{"domain":[{"domain":"秘境名"}],"leyline":[{"country":"地区","type":"类型"}],"boss":[{"boss":"首领名"}]}}]。命中多个队伍时随机选一个，仅对执行计划中的秘境、地脉花、首领讨伐生效。' },
 ]
 
 export const accountSections: FormSection[] = [
@@ -80,6 +89,7 @@ export const accountSections: FormSection[] = [
   { title: taskSection, description: '只作用于本账号，不会改动共享的一条龙档案。' },
   { title: teamSection, description: '留空沿用一条龙档案的设置。', collapsed: true },
   ...['日常奖励', '秘境', '首领讨伐'].map(section => ({ title: overrideSection(section), description: '选择“不覆盖”或留空时沿用档案设置。', collapsed: true })),
+  { title: leyLineSection, description: '本次运行时写入 BetterGI 的地脉花设置，也用于执行计划中没有填写类型或地区的地脉花步骤。选择“不覆盖”时沿用 BetterGI 的设置。', collapsed: true },
   { title: executionSection, description: '按 JSON 计划单独运行战斗任务，适合需要多套队伍的账号。', collapsed: true },
 ]
 
@@ -103,14 +113,14 @@ export async function prepareBetterGiAccount(input: Input): Promise<Input> {
     const label = accountBattleFields.find(item => item.key === field)!.label
     if (output[field] !== undefined) output[field] = text(output[field], label, settingTextLength)
   }
-  for (const key of ['plan', 'teams'] as const) {
+  for (const key of ['executionPlan', 'teams'] as const) {
     const value = output[key]
     if (typeof value !== 'string' || !value.trim()) { delete output[key]; continue }
-    if (value.length > jsonLength) throw new Error(key === 'plan' ? '执行计划过大' : '队伍配置表过大')
+    if (value.length > jsonLength) throw new Error(key === 'executionPlan' ? '执行计划过大' : '队伍配置表过大')
     let parsed: unknown
-    try { parsed = JSON.parse(value) } catch { throw new Error(`${key === 'plan' ? '执行计划' : '队伍配置表'}不是有效的 JSON`) }
-    const list = key === 'plan' && parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Input).steps : parsed
-    if (!Array.isArray(list)) throw new Error(key === 'plan' ? '执行计划需要包含 steps 数组' : '队伍配置表必须是数组')
+    try { parsed = JSON.parse(value) } catch { throw new Error(`${key === 'executionPlan' ? '执行计划' : '队伍配置表'}不是有效的 JSON`) }
+    const list = key === 'executionPlan' && parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Input).steps : parsed
+    if (!Array.isArray(list)) throw new Error(key === 'executionPlan' ? '执行计划需要包含 steps 数组' : '队伍配置表必须是数组')
     output[key] = JSON.stringify(parsed)
   }
   const disabled = output.disabledTasks
@@ -134,6 +144,11 @@ export function accountServer(account: Input): Server {
   const value = optionalText(account, 'server')
   return servers.includes(value as Server) ? value as Server : '官服'
 }
+
+/** BetterGI and the game reset at 04:00 server time (docs/contracts/plans.md §3.2). */
+const serverClocks: Record<Server, GameClock> = Object.fromEntries(servers.map(server =>
+  [server, serverClock(server, server === '欧服' ? 1 : server === '美服' ? -5 : 8, 4)])) as Record<Server, GameClock>
+export const accountClock = ({ account }: Readonly<{ account: Input }>) => serverClocks[accountServer(account)]
 
 const resourceMap: Record<Server, { global: boolean; server: string; mode?: string }> = {
   官服: { global: false, server: '不切换服务器' },
