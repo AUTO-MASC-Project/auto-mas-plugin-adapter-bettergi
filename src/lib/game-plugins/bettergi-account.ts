@@ -84,13 +84,13 @@ export const accountBattleFields: Field[] = [
 ]
 
 export const accountSections: FormSection[] = [
-  { title: '运行内容', description: '这个账号运行的一条龙档案或配置组。' },
-  { title: credentialsSection, description: '切换到这个账号所需的信息。账号和密码加密保存，不会回显。' },
-  { title: taskSection, description: '只作用于本账号，不会改动共享的一条龙档案。' },
-  { title: teamSection, description: '留空沿用一条龙档案的设置。', collapsed: true },
-  ...['日常奖励', '秘境', '首领讨伐'].map(section => ({ title: overrideSection(section), description: '选择“不覆盖”或留空时沿用档案设置。', collapsed: true })),
-  { title: leyLineSection, description: '本次运行时写入 BetterGI 的地脉花设置，也用于执行计划中没有填写类型或地区的地脉花步骤。选择“不覆盖”时沿用 BetterGI 的设置。', collapsed: true },
-  { title: executionSection, description: '按 JSON 计划单独运行战斗任务，适合需要多套队伍的账号。', collapsed: true },
+  { title: '运行内容', level: 2, description: '这个账号运行的一条龙档案或配置组。' },
+  { title: credentialsSection, level: 2, description: '切换到这个账号所需的信息。账号和密码加密保存，不会回显。' },
+  { title: taskSection, level: 2, description: '只作用于本账号，不会改动共享的一条龙档案。' },
+  { title: teamSection, level: 2, description: '留空沿用一条龙档案的设置。', collapsed: true },
+  ...['日常奖励', '秘境', '首领讨伐'].map(section => ({ title: overrideSection(section), level: 2 as const, description: '选择“不覆盖”或留空时沿用档案设置。', collapsed: true })),
+  { title: leyLineSection, level: 2, description: '本次运行时写入 BetterGI 的地脉花设置，也用于执行计划中没有填写类型或地区的地脉花步骤。选择“不覆盖”时沿用 BetterGI 的设置。', collapsed: true },
+  { title: executionSection, level: 2, description: '按 JSON 计划单独运行战斗任务，适合需要多套队伍的账号。', collapsed: true },
 ]
 
 const text = (value: unknown, label: string, max = 200) => {
