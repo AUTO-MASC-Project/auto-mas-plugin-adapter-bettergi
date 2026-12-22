@@ -8,7 +8,7 @@ import type { ManagedFiles } from '@auto-mas/plugin-sdk/server/adapters'
 import { NonRetryableError, type RunOptions, type TargetRunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { TargetPlan } from '@auto-mas/plugin-sdk/server/environment'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
-import { textList } from '@auto-mas/plugin-sdk/server/adapters'
+import { inheritsTemplate, textList } from '@auto-mas/plugin-sdk/server/adapters'
 import { optionalText, requiredText, runObservedProcess } from '../../shared/game-plugins/native.ts'
 import {
   accountCredentials, accountServer, ensureSwitchSubscription, overrideFieldKey, rebuildRepositoryIfCheckoutFailed,
@@ -90,13 +90,21 @@ function overrides(account: Input) {
   const out: Input = {}
   for (const [key, field] of Object.entries(oneDragonSettings)) {
     const raw = account[overrideFieldKey(key)]
-    if (raw === undefined || raw === null || raw === '') continue
+    if (inheritsTemplate(raw)) continue
     const value = field.kind === 'boolean' ? (raw === true || raw === 'true' ? true : raw === false || raw === 'false' ? false : undefined)
       : field.kind === 'number' ? Number(raw) : String(raw)
     if (value === undefined || !validSetting(field, value)) throw new Error(`账号覆盖项“${field.label}”无效`)
     out[key] = value
   }
   return out
+}
+
+/** Labels of the filled account fields that only land in a one-dragon profile, which a config group run does not read. */
+function profileOnlyOverrides(account: Input, disabled: readonly string[]) {
+  const labels = Object.entries(oneDragonSettings).filter(([key]) => key !== 'PartyName' && key !== 'AutoBossStrategyName'
+    && !inheritsTemplate(account[overrideFieldKey(key)])).map(([, field]) => field.label)
+  if (disabled.length) labels.push('本账号跳过的内置任务')
+  return labels
 }
 
 /** Writes a per-run copy of the chosen profile with the account's overrides, so the shared profile is never touched. */
@@ -123,6 +131,7 @@ async function materializeProfile(root: string, base: string, account: Input, ex
   const values = overrides(account)
   for (const [key, value] of Object.entries(values)) set([key], value)
   if (typeof values.PartyName === 'string' && values.PartyName && values.AutoBossTeamName === undefined) set(['AutoBossTeamName'], values.PartyName)
+  // Run control, not an override (docs/contracts/isolation.md §7.1 rule 6), so it is written whatever the account says:
   // MASC plans decide the day (docs/contracts/plans.md §2.1 rule 5): BetterGI's own weekly domain table is off, ley line
   // outcrops run every day (all LeyLineRun* off), and the day's type and region come from the global config the run writes.
   set(['WeeklyDomainEnabled'], false)
@@ -221,9 +230,10 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
       const useProfile = !groups.length
       const profile = optionalText(account, 'profile') || optionalText(config, 'profile')
 
-      // Execution layer: the four combat tasks run in their own BetterGI process, driven by the plan.
+      // Execution layer: the four combat tasks run in their own BetterGI process, driven by the plan, before the profile or
+      // the account's config groups.
       const plan = parsePlan(account.executionPlan)
-      const layer = useProfile && account.useExecutionLayer !== false && plan.length > 0
+      const layer = account.useExecutionLayer !== false && plan.length > 0
       // The weekly tables are no longer read; running without them would run those steps every day with other settings.
       if (layer && usesWeeklyTables(account.executionPlan)) {
         throw new NonRetryableError('执行计划里还有按星期的秘境或地脉花设置，MASC 已不再按星期切换执行计划。'
@@ -232,8 +242,14 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
       let disabled: string[] = []
       try { const list = account.disabledTasks; disabled = typeof list === 'string' ? JSON.parse(list || '[]') : Array.isArray(list) ? list : [] } catch { disabled = [] }
       const excluded = new Set<string>(disabled)
-      if (layer) for (const step of plan) { const base = baseTask(step.name); if (base) excluded.add(base) }
       // A step the user switched off in the plan must not come back through the profile.
+      if (layer) for (const step of plan) { const base = baseTask(step.name); if (base) excluded.add(base) }
+      if (!useProfile) {
+        const ignored = profileOnlyOverrides(account, disabled)
+        if (ignored.length) log(`配置组模式不使用一条龙档案，以下覆盖项本次不生效：${ignored.join('、')}`)
+      }
+      // The global config below is read by BetterGI's tasks in both modes (config group scripts dispatch the same tasks),
+      // so these overrides are written for profiles and config groups alike.
       const strategy = optionalText(account, 'autoBossStrategyName')
       const leaves: [string[], unknown][] = []
       if (account.dropStatistics !== false) leaves.push([['autoDomainConfig', 'rewardRecognitionEnabled'], true])

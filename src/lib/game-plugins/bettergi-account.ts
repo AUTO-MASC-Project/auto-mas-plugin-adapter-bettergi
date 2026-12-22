@@ -72,12 +72,12 @@ const leyLineSection = '地脉花'
 const choices = (values: readonly string[]): FieldOption[] => [unset, ...values.map(value => ({ label: value, value }))]
 
 export const accountBattleFields: Field[] = [
-  { key: 'disabledTasks', label: '本账号跳过的内置任务', kind: 'multiselect', ordered: false, section: taskSection, plannable: true, options: builtinTasks.map(value => ({ label: value, value })), hint: '在所选一条龙档案的基础上为本账号关闭这些任务，不会改动共享档案。按星期跳过地脉花等任务时在计划表里设置。' },
+  { key: 'disabledTasks', label: '本账号跳过的内置任务', kind: 'multiselect', ordered: false, section: taskSection, plannable: true, options: builtinTasks.map(value => ({ label: value, value })), hint: '在所选一条龙档案的基础上为本账号关闭这些任务，不会改动共享档案。按星期跳过地脉花等任务时在计划表里设置。填写了配置组时不生效：BetterGI 配置组不读取一条龙档案。' },
   { key: 'dropStatistics', label: '统计掉落', kind: 'boolean', default: true, section: taskSection, hint: '运行期间临时开启秘境和首领讨伐的奖励识别，并在运行结果中汇总掉落。' },
   ...overrideFields(),
   { key: 'leyLineOutcropType', label: '地脉花类型', kind: 'select', section: leyLineSection, plannable: true, options: choices(leyLineTypes) },
   { key: 'leyLineCountry', label: '地脉花地区', kind: 'select', section: leyLineSection, plannable: true, options: choices(leyLineCountries) },
-  { key: 'useExecutionLayer', label: '启用战斗执行层', kind: 'boolean', default: true, section: executionSection, plannable: true, hint: '填写执行计划后，秘境、地脉花、幽境危战和首领讨伐按计划由执行层单独运行，一条龙只运行其余任务。' },
+  { key: 'useExecutionLayer', label: '启用战斗执行层', kind: 'boolean', default: true, section: executionSection, plannable: true, hint: '填写执行计划后，秘境、地脉花、幽境危战和首领讨伐按计划由执行层单独运行，一条龙只运行其余任务。填写了配置组时执行层先于配置组运行。' },
   { key: 'useTeams', label: '启用队伍配置表', kind: 'boolean', default: false, section: executionSection, plannable: true },
   { key: 'executionPlan', label: '执行计划（JSON）', kind: 'textarea', maxLength: jsonLength, section: executionSection, plannable: true, hint: '格式 {"version":1,"steps":[{"name":"自动秘境","enabled":true,"settings":{"domainName":"…","partyName":"…"}}]}。同一类型可用“自动秘境-副本A”命名多个实例；启用的步骤每次运行都执行，按星期换秘境或跳过步骤请在计划表里设置。留空则不使用执行层。' },
   { key: 'teams', label: '队伍配置表（JSON）', kind: 'textarea', maxLength: jsonLength, section: executionSection, plannable: true, hint: '[{"name":"队伍名","strategy":"策略名","enabled":true,"scenes":{"domain":[{"domain":"秘境名"}],"leyline":[{"country":"地区","type":"类型"}],"boss":[{"boss":"首领名"}]}}]。命中多个队伍时随机选一个，仅对执行计划中的秘境、地脉花、首领讨伐生效。' },
@@ -87,10 +87,10 @@ export const accountSections: FormSection[] = [
   { title: '运行内容', level: 2, description: '这个账号运行的一条龙档案或配置组。' },
   { title: credentialsSection, level: 2, description: '切换到这个账号所需的信息。账号和密码加密保存，不会回显。' },
   { title: taskSection, level: 2, description: '只作用于本账号，不会改动共享的一条龙档案。' },
-  { title: teamSection, level: 2, description: '留空沿用一条龙档案的设置。', collapsed: true },
-  ...['日常奖励', '秘境', '首领讨伐'].map(section => ({ title: overrideSection(section), level: 2 as const, description: '选择“不覆盖”或留空时沿用档案设置。', collapsed: true })),
-  { title: leyLineSection, level: 2, description: '本次运行时写入 BetterGI 的地脉花设置，也用于执行计划中没有填写类型或地区的地脉花步骤。选择“不覆盖”时沿用 BetterGI 的设置。', collapsed: true },
-  { title: executionSection, level: 2, description: '按 JSON 计划单独运行战斗任务，适合需要多套队伍的账号。', collapsed: true },
+  { title: teamSection, level: 2, description: '填写的项优先，留空的项沿用一条龙档案的设置。通用战斗队伍和策略同时写入 BetterGI 全局配置；填写了配置组时 BetterGI 不读取一条龙档案，只有写入全局配置的部分生效，每日奖励队伍不生效。', collapsed: true },
+  ...['日常奖励', '秘境', '首领讨伐'].map(section => ({ title: overrideSection(section), level: 2 as const, description: '填写的项优先，留空或选择“不覆盖”的项沿用一条龙档案的设置。填写了配置组时本分组不生效：BetterGI 配置组不读取一条龙档案。', collapsed: true })),
+  { title: leyLineSection, level: 2, description: '本次运行时写入 BetterGI 的地脉花设置，也用于执行计划中没有填写类型或地区的地脉花步骤。选择“不覆盖”时沿用 BetterGI 的设置。运行一条龙档案或配置组时都会写入。', collapsed: true },
+  { title: executionSection, level: 2, description: '按 JSON 计划单独运行战斗任务，适合需要多套队伍的账号。只在运行一条龙档案时生效。', collapsed: true },
 ]
 
 const text = (value: unknown, label: string, max = 200) => {

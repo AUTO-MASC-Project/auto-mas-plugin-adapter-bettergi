@@ -145,6 +145,11 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
     summary: '合成台地区、冒险家协会地区、地脉花类型和地脉花地区的选项写在插件里，账号覆盖和一条龙队列编辑器都用这份列表，游戏新增地区后需要更新插件',
     reason: 'BetterGI 的地区和地脉花类型列表写在它的界面代码里，安装目录中没有可读的数据文件。',
     scope: ['od_CraftingBenchCountry', 'od_AdventurersGuildCountry', 'CraftingBenchCountry', 'AdventurersGuildCountry', 'leyLineOutcropType', 'leyLineCountry'],
+  }, {
+    kind: 'isolation.partial-override',
+    summary: '账号填写了配置组时，一条龙覆盖项、每日奖励队伍和本账号跳过的内置任务不生效，通用战斗队伍和策略只写入 BetterGI 全局配置；运行时填写了这些项会在日志中列出',
+    reason: 'BetterGI 配置组不读取一条龙档案',
+    scope: ['groups:od_*', 'groups:dailyRewardPartyName', 'groups:partyName', 'groups:autoBossStrategyName', 'groups:disabledTasks'],
   }],
   optionSources: {
     'bettergi.profiles': profileSource(async context => profilesDirectory(await installRoot(context))),
@@ -170,7 +175,7 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
   accountFields: [
     { ...profileOption('profile', '一条龙档案', 'bettergi.profiles', 'scriptId'), section: '运行内容', hint: '留空使用托管配置的默认档案。' },
     { key: 'groups', kind: 'multiselect', label: '配置组', section: '运行内容', source: 'bettergi.groups', sourceBy: 'scriptId',
-      hint: '按列表顺序交给支持 --startGroups 的 BetterGI。填写后不运行一条龙档案。' },
+      hint: '按列表顺序交给支持 --startGroups 的 BetterGI。填写后不运行一条龙档案；BetterGI 配置组不读取一条龙档案，「一条龙覆盖」各项、每日奖励队伍和本账号跳过的内置任务不生效，通用战斗队伍和策略只有写入 BetterGI 全局配置的部分生效。' },
     ...accountSwitchFields, ...accountBattleFields,
   ],
   accountSections,
