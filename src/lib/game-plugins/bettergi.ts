@@ -114,6 +114,7 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
   isolation: { mode: 'managed', idle: betterGiIdle },
   targets: {
     supports: [{ kind: 'pc' }, { kind: 'other', note: '由 BetterGI 按自身配置启动游戏，结束后关闭游戏' }],
+    desktopSession: true,
     close: 'always',
     beforeLaunch: closeOtherGames,
   },
