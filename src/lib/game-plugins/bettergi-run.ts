@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename, join, win32 } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { applyEdits, modify, parse } from 'jsonc-parser'
 import type { Adapter, Script } from '@auto-mas/plugin-sdk/server/execution'
@@ -36,6 +36,41 @@ function powershell(script: string, env: Record<string, string>, signal: AbortSi
   }, (error, stdout) => error ? reject(error) : resolve(stdout)))
 }
 
+/** Separates the processes of the run's own session ($session) from those of the other one: the main desktop or the desktop session. */
+const sessions = [
+  '$ErrorActionPreference = "SilentlyContinue"',
+  "Add-Type -Namespace Mas -Name Session -MemberDefinition '[DllImport(\"wtsapi32.dll\")] public static extern bool WTSGetChildSessionId(out uint id);'",
+  '$child = [uint32]::MaxValue',
+  'if (![Mas.Session]::WTSGetChildSessionId([ref]$child)) { $child = [uint32]::MaxValue }',
+  '$own = (Get-Process -Id $PID).SessionId',
+  '$session, $other = if ($env:MAS_DESKTOP) { $child, $own } else { $own, $child }',
+]
+const place = (desktop: boolean) => ({ MAS_DESKTOP: desktop ? '1' : '' })
+
+/** Both sessions share one BetterGI folder, so its configuration may only change while the other session does not run it. */
+async function checkSessions(command: string, desktop: boolean, signal: AbortSignal) {
+  if (process.platform !== 'win32') return
+  const script = [
+    ...sessions,
+    '$name = [System.IO.Path]::GetFileNameWithoutExtension($env:MAS_PROGRAM)',
+    '$busy = @(Get-Process -Name $name | Where-Object { $_.SessionId -eq $other -and (!$_.Path -or $_.Path -eq $env:MAS_PROGRAM) }).Count',
+    '$file = (Get-Item -LiteralPath $env:MAS_PROGRAM).VersionInfo',
+    '$admin = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
+    '"$busy $([int]$file.FileMajorPart) $([int]$file.FileMinorPart) $([int]$admin)"',
+    'exit 0',
+  ].join('\n')
+  const [busy, major, minor, admin] = (await powershell(script, { MAS_PROGRAM: win32.normalize(command), ...place(desktop) }, signal)).trim().split(' ').map(Number)
+  if (busy) {
+    throw new NonRetryableError(desktop ? '主桌面正在运行同一个 BetterGI。两边共用一份配置，请先关闭主桌面的 BetterGI'
+      : '桌面分身中正在运行同一个 BetterGI。两边共用一份配置，请先关闭分身中的 BetterGI')
+  }
+  if (!desktop) return
+  // An older version takes the instance argument for a config group name. A file without version information is let through.
+  if (major === 0 && minor > 0 && minor < 63) throw new NonRetryableError(`在桌面分身中运行需要 BetterGI 0.63 以上，当前为 ${major}.${minor}，请先更新 BetterGI`)
+  // BetterGI restarts itself with administrator rights, which loses the process this run follows.
+  if (admin !== 1) throw new NonRetryableError('在桌面分身中运行 BetterGI 需要以管理员身份运行 AUTO-MASC')
+}
+
 /** Changes a crashed run left in a BetterGI folder may only be undone while no BetterGI from that folder is running. */
 export async function betterGiIdle(files: string[]): Promise<true | string> {
   if (process.platform !== 'win32') return true
@@ -46,41 +81,55 @@ export async function betterGiIdle(files: string[]): Promise<true | string> {
 }
 
 /** BetterGI is single-instance: a new launch with arguments is swallowed by a running one, so stale instances must go first. */
-async function stopBetterGi(command: string, signal: AbortSignal) {
+async function stopBetterGi(command: string, desktop: boolean, signal: AbortSignal) {
   const script = [
-    '$ErrorActionPreference = "SilentlyContinue"',
+    ...sessions,
     '$name = [System.IO.Path]::GetFileNameWithoutExtension($env:MAS_PROGRAM)',
-    'Get-Process | Where-Object { $_.ProcessName -eq $name -and (!$_.Path -or $_.Path -eq $env:MAS_PROGRAM) } | Stop-Process -Force',
+    'Get-Process | Where-Object { $_.ProcessName -eq $name -and $_.SessionId -eq $session -and (!$_.Path -or $_.Path -eq $env:MAS_PROGRAM) } | Stop-Process -Force',
     'Start-Sleep -Milliseconds 800',
-    'Get-Process | Where-Object { $_.ProcessName -eq $name -and (!$_.Path -or $_.Path -eq $env:MAS_PROGRAM) } | Select-Object -ExpandProperty Id',
+    'Get-Process | Where-Object { $_.ProcessName -eq $name -and $_.SessionId -eq $session -and (!$_.Path -or $_.Path -eq $env:MAS_PROGRAM) } | Select-Object -ExpandProperty Id',
   ].join('\n')
-  if ((await powershell(script, { MAS_PROGRAM: command }, signal)).trim()) {
+  if ((await powershell(script, { MAS_PROGRAM: command, ...place(desktop) }, signal)).trim()) {
     throw new Error(`无法结束正在运行的 ${basename(command)}。BetterGI 是单实例，旧实例会吞掉新的启动参数；请手动关闭它（或用管理员身份运行本程序）后重试`)
   }
 }
 
-async function closeGames(signal: AbortSignal) {
+async function closeGames(desktop: boolean, signal: AbortSignal) {
   if (process.platform !== 'win32') return
-  await powershell(`Get-Process -Name ${gameProcesses.map(name => `'${name}'`).join(',')} -ErrorAction SilentlyContinue | Stop-Process -Force`, {}, signal)
+  await powershell([
+    ...sessions,
+    `Get-Process -Name ${gameProcesses.map(name => `'${name}'`).join(',')} | Where-Object { $_.SessionId -eq $session } | Stop-Process -Force`,
+    'exit 0',
+  ].join('\n'), place(desktop), signal)
 }
 
-/** Before the host launches the selected client, other Genshin clients must go: BetterGI attaches to whichever one is running. */
+/** The desktop session is 1920x1080, where a window with a title bar does not fit. The game profile's own size is kept. */
+export function desktopGameArgs(args: string[]) {
+  const has = (name: RegExp) => args.some(arg => name.test(arg))
+  return [...args, ...has(/^-popupwindow$/iu) ? [] : ['-popupwindow'],
+    ...has(/^-screen-(?:width|height)(?:[\s=]|$)/iu) ? [] : ['-screen-width', '1920', '-screen-height', '1080']]
+}
+
+/** Before the host launches the selected client, other Genshin clients in the same session must go: BetterGI attaches to whichever one is running. */
 export async function closeOtherGames(plan: TargetPlan, options: TargetRunOptions) {
   const target = plan.game?.windowExecutable ?? plan.game?.command
   if (process.platform !== 'win32' || !target) return
+  const desktop = (options as { executionTarget?: string }).executionTarget === 'desktop-session'
+  const prepared = desktop ? { args: desktopGameArgs(textList(plan.game?.args)) } : undefined
   // A bare file name matches by image name, like the host does.
   const script = [
-    '$ErrorActionPreference = "SilentlyContinue"',
+    ...sessions,
     '$target = $env:MAS_GAME.Replace("/", "\\")',
     '$bare = -not $target.Contains("\\")',
-    `$others = Get-Process -Name ${gameProcesses.map(name => `'${name}'`).join(',')} | Where-Object {`,
+    `$others = Get-Process -Name ${gameProcesses.map(name => `'${name}'`).join(',')} | Where-Object { $_.SessionId -eq $session } | Where-Object {`,
     '  if ($bare) { ($_.ProcessName + ".exe") -ne $target } else { !$_.Path -or $_.Path -ne $target } }',
     'if ($others) { $others | Stop-Process -Force; "closed" }',
     'exit 0',
   ].join('\n')
-  if (!(await powershell(script, { MAS_GAME: target }, options.signal)).trim()) return
+  if (!(await powershell(script, { MAS_GAME: target, ...place(desktop) }, options.signal)).trim()) return prepared
   options.log('运行中的原神客户端与所选游戏配置不一致，已关闭')
   await new Promise(resolve => setTimeout(resolve, 1500))
+  return prepared
 }
 
 const exists = (path: string) => stat(path).then(() => true, () => false)
@@ -170,11 +219,14 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
     const report = new RunReport({ emit: event => options.task?.(event), notice: notice => options.notice?.(notice) })
     const session = options.files
     if (!session) throw new Error('当前 AUTO-MASC 未提供托管文件会话，请升级宿主后再运行 BetterGI')
+    const desktop = script.executionTarget === 'desktop-session'
+    await checkSessions(command, desktop, options.signal)
     let outcome: 'success' | 'error' | 'cancelled' = 'success'
     let extra: string | undefined
 
     async function phase(args: string[], logs: { success: RegExp; failure?: RegExp }, signal = options.signal) {
-      const processScript = { ...script, command, args, cwd: root, env: { ...script.env } }
+      // BetterGI allows one instance per session. Without its session named, it would claim the place of the main desktop's one.
+      const processScript = { ...script, command, args: desktop ? [...args, '--instance', 'childSession'] : args, cwd: root, env: { ...script.env } }
       let success = false
       let failure: string | undefined
       await runObservedProcess(processScript, { ...options, signal }, { directory: join(root, 'log'), filenames: /^better-genshin-impact\d{8}\.log$/u }, {
@@ -204,7 +256,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
         try {
           let present = await ensureSwitchSubscription(root, false, session)
           if (!present) present = await ensureSwitchSubscription(root, true, session)
-          await stopBetterGi(command, options.signal)
+          await stopBetterGi(command, desktop, options.signal)
           if (!present && await rebuildRepositoryIfCheckoutFailed(root, script.id)) log('切换账号脚本上一轮仍未检出，已清理本地脚本仓库，由 BetterGI 启动时重建')
           await writeSwitchGroup(root, switchSettings(credentials.gameAccount, credentials.gamePassword, accountServer(account), optionalText(account, 'uid')), session)
           const timeout = AbortSignal.timeout(switchTimeoutMs)
@@ -215,7 +267,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
             if (timeout.aborted && !options.signal.aborted) throw new Error('切换账号超时')
             throw error
           } finally {
-            await stopBetterGi(command, new AbortController().signal).catch(() => undefined)
+            await stopBetterGi(command, desktop, new AbortController().signal).catch(() => undefined)
             await scrubSwitchGroup(root).catch(() => undefined)
             await recordSwitchCheckout(root, script.id).catch(() => undefined)
           }
@@ -280,7 +332,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
           await installExecutionLayer(root, steps, strategyPath, session)
           report.setPhase('execution')
           report.action('execution-layer', '战斗执行层', 'started')
-          await stopBetterGi(command, options.signal)
+          await stopBetterGi(command, desktop, options.signal)
           try {
             await phase(['--startGroups', executionGroup], { success: new RegExp(`配置组 "${executionGroup}" 执行结束`, 'u'), failure: groupFailure })
             const missing = [...report.hints.keys()].some(key => key.startsWith('missing:'))
@@ -292,7 +344,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
             report.action('execution-layer', '战斗执行层', 'failed', message)
             extra = `战斗执行层失败：${message}`
             log(`${extra}，继续执行一条龙日常`)
-          } finally { await stopBetterGi(command, new AbortController().signal).catch(() => undefined) }
+          } finally { await stopBetterGi(command, desktop, new AbortController().signal).catch(() => undefined) }
         }
       }
 
@@ -313,7 +365,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
       } else {
         const launch = await dragon(config, launchAccount)
         if (tasks) report.setTaskNames(tasks)
-        await stopBetterGi(command, options.signal)
+        await stopBetterGi(command, desktop, options.signal)
         await phase(launch.args, { success: launch.logs.success, failure: launch.logs.failure ?? hardFailure })
       }
     } catch (error) {
@@ -321,10 +373,10 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
       throw error
     } finally {
       const quiet = new AbortController().signal
-      await stopBetterGi(command, quiet).catch(() => undefined)
+      await stopBetterGi(command, desktop, quiet).catch(() => undefined)
       // Without a selected game profile BetterGI started the game itself and the host closes nothing (docs/contracts/targets.md §2.10),
       // so the game is closed here, as the original did by default. With a profile the host applies the close policy.
-      if (options.target?.kind !== 'pc') await closeGames(quiet).catch(() => undefined)
+      if (options.target?.kind !== 'pc') await closeGames(desktop, quiet).catch(() => undefined)
       // BetterGI has exited here, so the host can safely undo this run's configuration changes once the run returns.
       try {
         const result = report.result(outcome, extra)

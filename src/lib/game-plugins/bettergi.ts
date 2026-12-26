@@ -109,7 +109,7 @@ const nativeProfileField = profileOption('profile', '一条龙档案', 'bettergi
 
 export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags } = {
   id: 'bettergi', title: '原神 · BetterGI 原生一条龙', group: '游戏专项', supports: windowsOnly,
-  description: '调用 BetterGI 0.45.3 以上的命名一条龙入口，并管理一条龙档案及配置组。',
+  description: '调用 BetterGI 0.45.3 以上的命名一条龙入口，并管理一条龙档案及配置组。在桌面分身中运行需要 0.63 以上。',
   runDefaults: { attempts: 3, idleMinutes: 10 },
   isolation: { mode: 'managed', idle: betterGiIdle },
   targets: {
