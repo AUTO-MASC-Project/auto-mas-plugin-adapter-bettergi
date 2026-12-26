@@ -35,8 +35,8 @@
     "hidden": false,
     "category": "adapter",
     "description": {
-      "zh": "通过 BetterGI 运行原神一条龙任务",
-      "en": "Run Genshin Impact daily routines with BetterGI"
+      "zh": "通过 BetterGI 运行原神一条龙任务（仅支持 Windows）",
+      "en": "Run Genshin Impact daily routines with BetterGI (Windows only)"
     }
   },
   "autoMas": {

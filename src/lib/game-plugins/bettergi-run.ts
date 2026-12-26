@@ -9,7 +9,7 @@ import { NonRetryableError, type RunOptions, type TargetRunOptions } from '@auto
 import type { TargetPlan } from '@auto-mas/plugin-sdk/server/environment'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { inheritsTemplate, textList } from '@auto-mas/plugin-sdk/server/adapters'
-import { optionalText, requiredText, runObservedProcess } from '../../shared/game-plugins/native.ts'
+import { optionalText, requiredText, runObservedProcess, windowsOnly } from '../../shared/game-plugins/native.ts'
 import {
   accountCredentials, accountServer, ensureSwitchSubscription, overrideFieldKey, rebuildRepositoryIfCheckoutFailed,
   recordSwitchCheckout, scrubSwitchGroup, switchGroupName, switchSettings, writeSwitchGroup,
@@ -30,13 +30,18 @@ const oneDragonDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', '
 
 export type DragonLaunch = (config: Input, account: Input) => Promise<{ command: string; cwd: string; args: string[]; logs: { directory: string; filenames: RegExp; success: RegExp; failure?: RegExp } }>
 
-function powershell(script: string, env: Record<string, string>, signal: AbortSignal) {
+async function powershell(script: string, env: Record<string, string>, signal: AbortSignal) {
+  const unavailable = windowsOnly()
+  if (unavailable) throw new Error(unavailable)
   return new Promise<string>((resolve, reject) => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
     env: { ...process.env, ...env }, windowsHide: true, signal, timeout: 15_000,
   }, (error, stdout) => error ? reject(error) : resolve(stdout)))
 }
 
-/** Separates the processes of the run's own session ($session) from those of the other one: the main desktop or the desktop session. */
+/**
+ * Windows only: other systems have neither these sessions nor the desktop session.
+ * Separates the processes of the run's own session ($session) from those of the other one: the main desktop or the desktop session.
+ */
 const sessions = [
   '$ErrorActionPreference = "SilentlyContinue"',
   "Add-Type -Namespace Mas -Name Session -MemberDefinition '[DllImport(\"wtsapi32.dll\")] public static extern bool WTSGetChildSessionId(out uint id);'",
@@ -49,7 +54,6 @@ const place = (desktop: boolean) => ({ MAS_DESKTOP: desktop ? '1' : '' })
 
 /** Both sessions share one BetterGI folder, so its configuration may only change while the other session does not run it. */
 async function checkSessions(command: string, desktop: boolean, signal: AbortSignal) {
-  if (process.platform !== 'win32') return
   const script = [
     ...sessions,
     '$name = [System.IO.Path]::GetFileNameWithoutExtension($env:MAS_PROGRAM)',
@@ -73,6 +77,7 @@ async function checkSessions(command: string, desktop: boolean, signal: AbortSig
 
 /** Changes a crashed run left in a BetterGI folder may only be undone while no BetterGI from that folder is running. */
 export async function betterGiIdle(files: string[]): Promise<true | string> {
+  // BetterGI only runs on Windows, so elsewhere nothing can hold the files.
   if (process.platform !== 'win32') return true
   const script = "Get-Process -Name BetterGI -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }"
   const paths = (await powershell(script, {}, AbortSignal.timeout(15_000)).catch(() => '')).split(/\r?\n/u).map(line => line.trim()).filter(Boolean)
@@ -95,7 +100,6 @@ async function stopBetterGi(command: string, desktop: boolean, signal: AbortSign
 }
 
 async function closeGames(desktop: boolean, signal: AbortSignal) {
-  if (process.platform !== 'win32') return
   await powershell([
     ...sessions,
     `Get-Process -Name ${gameProcesses.map(name => `'${name}'`).join(',')} | Where-Object { $_.SessionId -eq $session } | Stop-Process -Force`,
@@ -113,7 +117,7 @@ export function desktopGameArgs(args: string[]) {
 /** Before the host launches the selected client, other Genshin clients in the same session must go: BetterGI attaches to whichever one is running. */
 export async function closeOtherGames(plan: TargetPlan, options: TargetRunOptions) {
   const target = plan.game?.windowExecutable ?? plan.game?.command
-  if (process.platform !== 'win32' || !target) return
+  if (!target) return
   const desktop = (options as { executionTarget?: string }).executionTarget === 'desktop-session'
   const prepared = desktop ? { args: desktopGameArgs(textList(plan.game?.args)) } : undefined
   // A bare file name matches by image name, like the host does.
