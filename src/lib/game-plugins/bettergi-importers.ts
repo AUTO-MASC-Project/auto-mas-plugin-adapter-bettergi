@@ -1,3 +1,4 @@
+import type { InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
 import { readNativeConfigurationFile } from '@auto-mas/plugin-sdk/server/native-config'
 import type { PlanBody, PlanImporter, PlanSlot } from '@auto-mas/plugin-sdk/server/plans'
 import { profileOption } from '@auto-mas/plugin-sdk/server/profile-options'
@@ -75,7 +76,7 @@ export function executionWeeklyPlan(plan: unknown): PlanBody {
   return { cycle: { kind: 'weekly' }, base: {}, days: Object.fromEntries(Object.entries(days).map(([day, json]) => [day, { account: { executionPlan: json } }])), dates: {} }
 }
 
-type ProfileSource = (config: Input, input: Input) => Promise<{ root: string; directory: string; file: string }>
+type ProfileSource = (config: Input, input: Input, installation: InstallationSnapshot | undefined) => Promise<{ root: string; directory: string; file: string }>
 
 /** `profileSource` locates the chosen OneDragon profile of the script's BetterGI install. */
 export const betterGiImporters = (profileSource: ProfileSource): PlanImporter[] => [{
@@ -85,7 +86,7 @@ export const betterGiImporters = (profileSource: ProfileSource): PlanImporter[] 
     + '不运行地脉花的日子会在本账号跳过的任务里加上自动地脉花。MASC 运行时不再使用档案自带的每周设置。',
   fields: [profileOption('profile', '一条龙档案', 'bettergi.profiles', 'scriptId', true)],
   async read({ script, account, input }) {
-    const source = await profileSource(record(script.adapterConfig), input)
+    const source = await profileSource(record(script.adapterConfig), input, script.installation)
     let profile: unknown
     try { profile = JSON.parse((await readNativeConfigurationFile(source)).replace(/^\uFEFF/u, '')) } catch (error) {
       if (error instanceof SyntaxError) throw new Error('BetterGI 一条龙档案不是有效的 JSON')

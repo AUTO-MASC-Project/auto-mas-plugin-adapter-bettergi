@@ -9,7 +9,7 @@ import { NonRetryableError, type RunOptions, type TargetRunOptions } from '@auto
 import type { TargetPlan } from '@auto-mas/plugin-sdk/server/environment'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { inheritsTemplate, textList } from '@auto-mas/plugin-sdk/server/adapters'
-import { optionalText, requiredText, runObservedProcess, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { optionalText, runObservedProcess, windowsOnly } from '../../shared/game-plugins/native.ts'
 import {
   accountCredentials, accountServer, ensureSwitchSubscription, overrideFieldKey, rebuildRepositoryIfCheckoutFailed,
   recordSwitchCheckout, scrubSwitchGroup, switchGroupName, switchSettings, writeSwitchGroup,
@@ -18,6 +18,7 @@ import {
   applyTeams, baseTask, builtinStrategy, combatProject, combatSteps, combatTasks, executionGroup, executionScript, normalizeStrategies,
   parsePlan, parseTeams, resolveStrategyPath, strategyExists, usesWeeklyTables,
 } from './bettergi-plan.ts'
+import { betterGiProgram } from './bettergi-program.ts'
 import { RunReport } from './bettergi-report.ts'
 import { readBetterGiQueue, settings as oneDragonSettings, validSetting } from './bettergi-queue.ts'
 
@@ -215,10 +216,9 @@ async function installExecutionLayer(root: string, steps: ReturnType<typeof comb
 
 export function betterGiRunner(dragon: DragonLaunch): Adapter {
   return async (script: Script, options: RunOptions) => {
-    const config = script.adapterConfig as Input ?? {}
+    const { command, installRoot: root } = await betterGiProgram(script.installation)
+    const config: Input = { ...script.adapterConfig as Input ?? {}, command, installRoot: root }
     const account = script.accountConfig as Input ?? {}
-    const command = requiredText(config, 'command', 'BetterGI.exe')
-    const root = requiredText(config, 'installRoot', 'BetterGI 安装目录')
     const log = options.log
     const report = new RunReport({ emit: event => options.task?.(event), notice: notice => options.notice?.(notice) })
     const session = options.files

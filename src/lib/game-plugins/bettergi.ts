@@ -1,21 +1,22 @@
 import { join } from 'node:path'
 import { textList, type AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
+import type { InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
 import { nativeConfigurationComponents, readNativeConfigurationFile } from '@auto-mas/plugin-sdk/server/native-config'
 import type { OptionContext } from '@auto-mas/plugin-sdk/server/option-sources'
 import { profileOption, profilesIn, profileSource } from '@auto-mas/plugin-sdk/server/profile-options'
 import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
-import { configName, executableField, existingPath, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { configName, existingPath, optionalText, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { accountBattleFields, accountClock, accountSections, accountSwitchFields, builtinTasks, prepareBetterGiAccount, servers } from './bettergi-account.ts'
 import { betterGiImporters, betterGiPlanFromLegacy } from './bettergi-importers.ts'
 import { betterGiDomains, betterGiStrategies, domainCatalogFile, strategyWatch } from './bettergi-options.ts'
+import { betterGiKind, betterGiProgram, withProgram } from './bettergi-program.ts'
 import { betterGiObserver } from './bettergi-report.ts'
 import { betterGiIdle, betterGiRunner, closeOtherGames } from './bettergi-run.ts'
 
-const betterGiProgram = (input: Input) => prepareExecutable(input, 'BetterGI.exe', ['bettergi.exe'])
 const profilesDirectory = (path: string) => join(path, 'User', 'OneDragon')
 const groupsDirectory = (path: string) => join(path, 'User', 'ScriptGroup')
-/** The BetterGI install of the form's script (docs/contracts/options.md §2.3: `config` carries the unsaved command too). */
-const installRoot = async ({ config }: OptionContext) => (await betterGiProgram(config)).installRoot
+/** The BetterGI install chosen in the form or by the saved script (docs/contracts/options.md §2.3). */
+const installRoot = async ({ installation }: OptionContext) => (await betterGiProgram(installation)).installRoot
 
 async function groupOptions(root: string) {
   const directory = groupsDirectory(root)
@@ -35,8 +36,8 @@ async function groupOptions(root: string) {
     .map(([value]) => ({ value, label: value })).sort((a, b) => a.label.localeCompare(b.label))
 }
 
-export async function betterGiNativeConfiguration(config: Input, input: Input) {
-  const { command, installRoot: root } = await betterGiProgram(config)
+export async function betterGiNativeConfiguration(config: Input, input: Input, installation: Pick<InstallationSnapshot, 'path'> | undefined) {
+  const { command, installRoot: root } = await betterGiProgram(installation)
   const name = configName(optionalText(input, 'profile') || optionalText(config, 'profile'), '一条龙配置')
   return { command, root, directory: profilesDirectory(root), file: `${name}.json` }
 }
@@ -67,12 +68,8 @@ const record = (value: unknown): Input => value && typeof value === 'object' && 
 export function betterGiFromLegacy(legacy: { type: string; config: Input }, scope: 'script' | 'account'): Input {
   if (!/^BetterGI(?:User)?Config$/iu.test(legacy.type)) return {}
   const config = legacy.config
-  if (scope === 'script') {
-    const root = typeof record(config.Info).RootPath === 'string' ? (record(config.Info).RootPath as string).trim().replace(/[\\/]+$/u, '') : ''
-    const result: Input = {}
-    if (root && !root.includes('[redacted]')) result.command = `${root}\\BetterGI.exe`
-    return result
-  }
+  // The program is registered on the script program page and selected by the user.
+  if (scope === 'script') return {}
   const result: Input = {}
   const text = (value: unknown) => typeof value === 'string' && value.trim() && !/[\u0000-\u001f]/u.test(value) && !value.includes('[redacted]') ? value.trim() : undefined
   const set = (key: string, value: unknown) => { if (value !== undefined) result[key] = value }
@@ -111,6 +108,7 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
   id: 'bettergi', title: '原神 · BetterGI 原生一条龙', group: '游戏专项', supports: windowsOnly,
   description: '调用 BetterGI 0.45.3 以上的命名一条龙入口，并管理一条龙档案及配置组。在桌面分身中运行需要 0.63 以上。',
   runDefaults: { attempts: 3, idleMinutes: 10 },
+  installation: { kinds: [betterGiKind], required: true },
   isolation: { mode: 'managed', idle: betterGiIdle },
   targets: {
     supports: [{ kind: 'pc' }, { kind: 'other', note: '由 BetterGI 按自身配置启动游戏，结束后关闭游戏' }],
@@ -167,7 +165,7 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
   fromLegacy: betterGiFromLegacy,
   gameClock: accountClock,
   plans: { importers: betterGiImporters(betterGiNativeConfiguration), fromLegacy: betterGiPlanFromLegacy },
-  scriptFields: [executableField('BetterGI.exe'), profileOption('profile', '默认一条龙配置名称', 'bettergi.profiles', 'command', true)],
+  scriptFields: [profileOption('profile', '默认一条龙配置名称', 'bettergi.profiles', 'installationId', true)],
   accountFields: [
     { ...profileOption('profile', '一条龙档案', 'bettergi.profiles', 'scriptId'), section: '运行内容', hint: '留空使用托管配置的默认档案。' },
     { key: 'groups', kind: 'multiselect', label: '配置组', section: '运行内容', source: 'bettergi.groups', sourceBy: 'scriptId',
@@ -198,15 +196,13 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
     })
     return [queueEditor, ...native]
   },
-  prepare: async input => {
-    const paths = await betterGiProgram(input)
-    const config = { ...paths, profile: requiredText(input, 'profile', '一条龙配置名称') }
-    await betterGiLaunch(config, {})
+  prepare: async (input, _previous, context) => {
+    const config = { profile: requiredText(input, 'profile', '一条龙配置名称') }
+    await betterGiLaunch(await withProgram(config, context?.installation), {})
     return config
   },
   validateRun: async script => {
-    const launch = await betterGiLaunch(script.adapterConfig as Input ?? {}, script.accountConfig as Input ?? {})
-    await existingPath(launch.command, 'BetterGI.exe')
+    await betterGiLaunch(await withProgram(script.adapterConfig as Input ?? {}, script.installation), script.accountConfig as Input ?? {})
   },
   run: betterGiRunner(betterGiLaunch),
 }
