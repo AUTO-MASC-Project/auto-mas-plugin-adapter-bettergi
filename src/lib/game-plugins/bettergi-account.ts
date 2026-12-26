@@ -34,8 +34,8 @@ const sourcedOverrides: Record<string, { source: string; options: FieldOption[] 
   AutoBossStrategyName: { source: 'bettergi.strategies', options: [unset, { label: '按队伍匹配', value: autoStrategyName }] },
   DomainName: { source: 'bettergi.domains', options: [unset] },
 }
-const sourcedField = (key: string): Pick<Field, 'kind' | 'source' | 'sourceBy' | 'allowCustom' | 'options'> =>
-  ({ kind: 'select', source: sourcedOverrides[key].source, sourceBy: 'scriptId', allowCustom: true, options: sourcedOverrides[key].options })
+const sourcedField = (key: string) =>
+  ({ kind: 'select' as const, source: sourcedOverrides[key].source, sourceBy: 'scriptId', allowCustom: true, options: sourcedOverrides[key].options })
 
 export const credentialsSection = '登录凭证'
 const teamSection = '队伍与策略覆盖'
