@@ -76,6 +76,7 @@ const none = { label: '不指定', value: '' }
 /** Settings picked from the BetterGI install (docs/contracts/options.md §3.2); names outside the list stay allowed. */
 const sourcedSettings: Record<string, { source: string; options: FieldOption[] }> = {
   DomainName: { source: 'bettergi.domains', options: [none] },
+  AutoBossName: { source: 'bettergi.bosses', options: [none] },
   AutoBossStrategyName: { source: 'bettergi.strategies', options: [none, { label: '按队伍匹配', value: autoStrategyName }] },
 }
 

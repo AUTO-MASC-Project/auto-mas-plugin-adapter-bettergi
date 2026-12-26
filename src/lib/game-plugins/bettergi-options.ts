@@ -36,6 +36,19 @@ export async function betterGiDomains(root: string) {
   return domainOptions(await readFile(domainCatalogFile(root), 'utf8'))
 }
 
+export const bossDirectory = (root: string) => join(root, 'GameTask', 'AutoBoss', 'Assets', 'Pathing')
+
+/**
+ * Bosses BetterGI can fight: every one has a route file named `<boss>前往.json` or `<boss>键鼠前往.json`. Routes back after a
+ * fight (`<boss>战斗后快速前往.json`) and teleport helpers are not bosses.
+ */
+export async function betterGiBosses(root: string): Promise<FieldOption[]> {
+  const files = await readdir(bossDirectory(root))
+  const names = new Set(files.flatMap(file => /^(?!.*战斗后快速前往\.json$)(.+?)(?:键鼠)?前往\.json$/u.exec(file)?.[1] ?? []))
+  if (!names.size) throw new Error('BetterGI 安装目录中没有可识别的首领路线文件')
+  return [...names].map(name => ({ label: name, value: name })).sort(byLabel)
+}
+
 type Scan = { directories: string[]; files: string[][] }
 
 /** Relative paths (as segments) of files under `root` with one of `extensions`, skipping links like BetterGI does. */

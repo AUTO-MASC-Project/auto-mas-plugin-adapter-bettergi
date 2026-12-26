@@ -8,7 +8,7 @@ import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { configName, existingPath, optionalText, requiredText, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import { accountBattleFields, accountClock, accountSections, accountSwitchFields, builtinTasks, prepareBetterGiAccount, servers } from './bettergi-account.ts'
 import { betterGiImporters, betterGiPlanFromLegacy } from './bettergi-importers.ts'
-import { betterGiDomains, betterGiStrategies, domainCatalogFile, strategyWatch } from './bettergi-options.ts'
+import { betterGiBosses, betterGiDomains, betterGiStrategies, bossDirectory, domainCatalogFile, strategyWatch } from './bettergi-options.ts'
 import { betterGiKind, betterGiProgram, withProgram } from './bettergi-program.ts'
 import { betterGiObserver } from './bettergi-report.ts'
 import { betterGiIdle, betterGiRunner, closeOtherGames } from './bettergi-run.ts'
@@ -131,9 +131,9 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
     scope: ['User/Subscriptions/bettergi-scripts-list.json', 'User/JsScript/SwitchAccountMultipleMode', 'Repos/bettergi-scripts-list'],
   }, {
     kind: 'option.local-format',
-    summary: '秘境名称的选项读取 BetterGI 安装目录中的传送点数据 GameTask/AutoTrackPath/Assets/tp.json，BetterGI 更新后可能暂时读不出来',
-    reason: 'BetterGI 没有公开的秘境列表，它自己也是从 tp.json 按秘境类型筛选秘境名称。',
-    scope: ['bettergi.domains'],
+    summary: '秘境名称的选项读取 BetterGI 安装目录中的传送点数据 GameTask/AutoTrackPath/Assets/tp.json，首领名称的选项取自 GameTask/AutoBoss/Assets/Pathing 的路线文件名，BetterGI 更新后可能暂时读不出来',
+    reason: 'BetterGI 没有公开的秘境和首领列表：它自己从 tp.json 按秘境类型筛选秘境名称，首领名称写在代码里，但每个首领都有同名的路线文件。',
+    scope: ['bettergi.domains', 'bettergi.bosses'],
   }, {
     kind: 'option.hardcoded',
     summary: '合成台地区、冒险家协会地区、地脉花类型和地脉花地区的选项写在插件里，账号覆盖和一条龙队列表单都用这份列表，游戏新增地区后需要更新插件',
@@ -155,6 +155,11 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
       localFormat: true,
       cache: { key: installRoot, watch: async context => [domainCatalogFile(await installRoot(context))] },
       resolve: async context => betterGiDomains(await installRoot(context)),
+    },
+    'bettergi.bosses': {
+      localFormat: true,
+      cache: { key: installRoot, watch: async context => [bossDirectory(await installRoot(context))] },
+      resolve: async context => betterGiBosses(await installRoot(context)),
     },
     'bettergi.strategies': {
       cache: { key: installRoot, watch: async context => strategyWatch(await installRoot(context)) },

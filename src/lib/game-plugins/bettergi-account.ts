@@ -33,6 +33,7 @@ const unset = { label: '不覆盖', value: '' }
 const sourcedOverrides: Record<string, { source: string; options: FieldOption[] }> = {
   AutoBossStrategyName: { source: 'bettergi.strategies', options: [unset, { label: '按队伍匹配', value: autoStrategyName }] },
   DomainName: { source: 'bettergi.domains', options: [unset] },
+  AutoBossName: { source: 'bettergi.bosses', options: [unset] },
 }
 const sourcedField = (key: string) =>
   ({ kind: 'select' as const, source: sourcedOverrides[key].source, sourceBy: 'scriptId', allowCustom: true, options: sourcedOverrides[key].options })
