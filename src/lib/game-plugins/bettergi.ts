@@ -132,18 +132,13 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
     reason: 'BetterGI 只能运行已订阅并由它自己检出的仓库脚本，每次运行后删除会导致下次重新下载。',
     scope: ['User/Subscriptions/bettergi-scripts-list.json', 'User/JsScript/SwitchAccountMultipleMode', 'Repos/bettergi-scripts-list'],
   }, {
-    kind: 'ui.editor',
-    summary: 'BetterGI 一条龙队列由插件自带的编辑器编辑',
-    reason: '编辑器要读取所选档案的原生一条龙配置，并提供可拖动排序、可逐项开关的任务列表，声明式字段表达不了。',
-    scope: ['queue'],
-  }, {
     kind: 'option.local-format',
     summary: '秘境名称的选项读取 BetterGI 安装目录中的传送点数据 GameTask/AutoTrackPath/Assets/tp.json，BetterGI 更新后可能暂时读不出来',
     reason: 'BetterGI 没有公开的秘境列表，它自己也是从 tp.json 按秘境类型筛选秘境名称。',
     scope: ['bettergi.domains'],
   }, {
     kind: 'option.hardcoded',
-    summary: '合成台地区、冒险家协会地区、地脉花类型和地脉花地区的选项写在插件里，账号覆盖和一条龙队列编辑器都用这份列表，游戏新增地区后需要更新插件',
+    summary: '合成台地区、冒险家协会地区、地脉花类型和地脉花地区的选项写在插件里，账号覆盖和一条龙队列表单都用这份列表，游戏新增地区后需要更新插件',
     reason: 'BetterGI 的地区和地脉花类型列表写在它的界面代码里，安装目录中没有可读的数据文件。',
     scope: ['od_CraftingBenchCountry', 'od_AdventurersGuildCountry', 'CraftingBenchCountry', 'AdventurersGuildCountry', 'leyLineOutcropType', 'leyLineCountry'],
   }, {
@@ -188,7 +183,7 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
       type: 'form', title: '编辑 BetterGI 一条龙队列', action: 'bettergi.native.edit', fixed: { scriptId: script.id }, initial,
       fields: [
         nativeProfileField,
-        { key: 'queue', label: '任务顺序和状态', kind: 'textarea', editor: 'bettergi-queue', sourceBy: 'profile', required: true, maxLength: 100_000 },
+        { key: 'queue', label: '任务顺序和状态', kind: 'form', form: 'bettergi.queue', sourceBy: 'profile', required: true, maxLength: 100_000 },
         { key: 'confirmed', label: '确认写入所选档案，所有使用此档案的账号都会采用新队列', kind: 'boolean' },
       ],
       submitLabel: '保存一条龙队列', result: true,

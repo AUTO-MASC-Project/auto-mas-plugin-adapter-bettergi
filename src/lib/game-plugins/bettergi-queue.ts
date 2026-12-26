@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto'
 import { applyEdits, findNodeAtLocation, modify, parseTree } from 'jsonc-parser'
+import { changesRevision, formChanges, type FieldForm } from '@auto-mas/plugin-sdk/server/field-forms'
+import type { Field, FieldOption } from '@auto-mas/plugin-sdk/server/fields'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
+import { autoStrategyName } from './bettergi-options.ts'
 
 type Base = { label: string; section: '日常奖励' | '秘境' | '首领讨伐'; hint?: string }
 export type Setting = Base & ({ kind: 'text'; options?: string[] } | { kind: 'boolean' } | { kind: 'number'; min: number; max?: number })
@@ -63,6 +66,42 @@ export function readBetterGiQueue(contents: string, file: string) {
   return queueDocument(contents, file).snapshot
 }
 
+/** The sections of the queue form in display order. Their keys are the entries of the submitted changes. */
+const sections: { key: string; title: Setting['section']; description: string }[] = [
+  { key: 'daily', title: '日常奖励', description: '合成树脂、冒险家协会和每日奖励使用的地区与队伍。' },
+  { key: 'domain', title: '秘境', description: '自动秘境的目标、队伍和树脂保留。' },
+  { key: 'boss', title: '首领讨伐', description: '首领讨伐的目标、次数和树脂使用。' },
+]
+const none = { label: '不指定', value: '' }
+/** Settings picked from the BetterGI install (docs/contracts/options.md §3.2); names outside the list stay allowed. */
+const sourcedSettings: Record<string, { source: string; options: FieldOption[] }> = {
+  DomainName: { source: 'bettergi.domains', options: [none] },
+  AutoBossStrategyName: { source: 'bettergi.strategies', options: [none, { label: '按队伍匹配', value: autoStrategyName }] },
+}
+
+function settingField(key: string, setting: Setting): Field {
+  const base = { key, label: setting.label, ...setting.hint ? { hint: setting.hint } : {} }
+  if (Object.hasOwn(sourcedSettings, key)) return { ...base, kind: 'select', allowCustom: true, sourceBy: 'scriptId', ...sourcedSettings[key] }
+  if (setting.kind === 'boolean') return { ...base, kind: 'boolean' }
+  if (setting.kind === 'number') return { ...base, kind: 'number', min: setting.min, max: setting.max ?? settingNumberMax, step: 1 }
+  if (setting.options) return { ...base, kind: 'select', required: true, options: setting.options.map(value => ({ label: value, value })) }
+  return { ...base, maxLength: settingTextLength }
+}
+
+/** The form of one profile: its task order and the settings the profile holds. */
+export function betterGiQueueForm(contents: string, file: string): FieldForm {
+  const { revision, tasks, settings: current } = readBetterGiQueue(contents, file)
+  return { revision, reload: '重新读取档案', blocks: [
+    { type: 'tasks', key: 'tasks', description: '拖动或用箭头调整顺序，关闭的任务不会执行。', empty: '此档案没有任务',
+      items: tasks.map(({ id, name, enabled }) => ({ id, label: name, enabled })) },
+    ...sections.flatMap(({ key, title, description }, index) => {
+      const fields = current.filter(field => field.section === title)
+      return fields.length ? [{ type: 'fields' as const, key, title, description, collapsed: index > 0,
+        fields: fields.map(field => settingField(field.key, field)), values: Object.fromEntries(fields.map(field => [field.key, field.value])) }] : []
+    }),
+  ] }
+}
+
 function ownEnabled(enabled: Input, id: string) {
   return !Object.hasOwn(enabled, id) || enabled[id] === true
 }
@@ -82,11 +121,11 @@ export function validSetting(field: Setting, value: unknown) {
 export function updateBetterGiQueue(contents: string, input: Input, file: string) {
   const { snapshot: { revision, tasks, settings: currentSettings }, orderedMap } = queueDocument(contents, file)
   if (typeof input.queue !== 'string' || input.queue.length > 100_000) throw new Error('请选择并调整一条龙任务')
-  const draft = object(JSON.parse(input.queue))
-  if (draft.revision !== revision) throw new Error('一条龙档案已变更，请刷新队列后再保存')
+  if (changesRevision(input.queue) !== revision) throw new Error('一条龙档案已变更，请重新读取档案后再保存')
+  const { tasks: queue = tasks, ...changes } = formChanges(input.queue)
   const known = new Map(tasks.map(task => [task.id, task]))
-  if (!Array.isArray(draft.tasks) || draft.tasks.length !== known.size) throw new Error('一条龙任务列表已变更')
-  const requested = draft.tasks.map(value => {
+  if (!Array.isArray(queue) || queue.length !== known.size) throw new Error('一条龙任务列表已变更')
+  const requested = queue.map(value => {
     const task = object(value)
     if (typeof task.id !== 'string' || !known.has(task.id) || typeof task.enabled !== 'boolean') {
       throw new Error('一条龙任务或状态无效')
@@ -108,13 +147,11 @@ export function updateBetterGiQueue(contents: string, input: Input, file: string
       }
     }
   }
-  if (draft.patch !== undefined) {
-    const knownSettings = new Map(currentSettings.map(field => [field.key, field]))
-    for (const [key, value] of Object.entries(object(draft.patch))) {
-      const field = knownSettings.get(key)
-      if (!field || !validSetting(field, value)) throw new Error('BetterGI 一条龙设置或数值无效')
-      if (value !== field.value) updated = applyEdits(updated, modify(updated, [key], value, {}))
-    }
+  const knownSettings = new Map(currentSettings.map(field => [field.key, field]))
+  for (const [key, value] of Object.values(changes).flatMap(section => Object.entries(object(section)))) {
+    const field = knownSettings.get(key)
+    if (!field || !validSetting(field, value)) throw new Error('BetterGI 一条龙设置或数值无效')
+    if (value !== field.value) updated = applyEdits(updated, modify(updated, [key], value, {}))
   }
   return bom + updated
 }

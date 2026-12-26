@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url'
 import { adapterFeature } from '@auto-mas/plugin-sdk/server/adapters'
 import { text, ui, type FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
 import { readNativeConfigurationFile, registerNativeConfiguration } from '@auto-mas/plugin-sdk/server/native-config'
@@ -6,7 +5,7 @@ import type { ScriptManager } from '@auto-mas/plugin-sdk/server/script-manager'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { bettergi, betterGiNativeConfiguration } from './lib/game-plugins/bettergi.ts'
 import { configureAccountStorage } from './lib/game-plugins/bettergi-account.ts'
-import { readBetterGiQueue, updateBetterGiQueue } from './lib/game-plugins/bettergi-queue.ts'
+import { betterGiQueueForm, updateBetterGiQueue } from './lib/game-plugins/bettergi-queue.ts'
 
 export default function createFeature({ dataDir }: FeatureRuntime) {
   configureAccountStorage(dataDir)
@@ -15,17 +14,12 @@ export default function createFeature({ dataDir }: FeatureRuntime) {
     ctx.inject(['mas.ui', 'mas.scripts'], scope => {
       const scripts = scope.get('mas.scripts') as ScriptManager
       const registry = ui(scope)
-      registry.fieldEditor(scope, 'bettergi-queue', {
-        root: fileURLToPath(new URL('./client/', import.meta.url)), entry: 'bettergi-queue.js',
-      })
-      registry.scope(scope, undefined, {
-        'bettergi.queue.read': async input => {
-          const script = scripts.get(text(input, 'scriptId', '托管 ID'))
-          if (!script || script.adapter !== bettergi.id) throw new Error('未找到对应 BetterGI 托管')
-          const source = await betterGiNativeConfiguration(script.adapterConfig as Input ?? {}, input)
-          return readBetterGiQueue(await readNativeConfigurationFile(source), source.file)
-        },
-      })
+      registry.formSource(scope, 'bettergi.queue', { kind: 'form', load: async input => {
+        const script = scripts.get(text(input, 'scriptId', '托管 ID'))
+        if (!script || script.adapter !== bettergi.id) throw new Error('未找到对应 BetterGI 托管')
+        const source = await betterGiNativeConfiguration(script.adapterConfig as Input ?? {}, input)
+        return betterGiQueueForm(await readNativeConfigurationFile(source), source.file)
+      } })
     })
   } })
 }
