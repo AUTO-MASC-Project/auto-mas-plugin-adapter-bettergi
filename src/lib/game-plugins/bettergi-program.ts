@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { fileVersion, releaseUpdater, type InstallationProvider, type InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
-import { assertWindowsProgramIdle, existingPath } from '../../shared/game-plugins/native.ts'
+import { assertWindowsProgramIdle, existingPath } from '@auto-mas/plugin-sdk/server/native-program'
 
 /** BetterGI 的脚本程序类型。 */
 export const betterGiKind = 'bettergi'

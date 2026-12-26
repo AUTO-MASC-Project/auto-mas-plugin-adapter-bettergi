@@ -5,7 +5,7 @@ import { nativeConfigurationComponents, readNativeConfigurationFile } from '@aut
 import type { OptionContext } from '@auto-mas/plugin-sdk/server/option-sources'
 import { profileOption, profilesIn, profileSource } from '@auto-mas/plugin-sdk/server/profile-options'
 import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
-import { configName, existingPath, optionalText, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { configName, existingPath, optionalText, requiredText, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import { accountBattleFields, accountClock, accountSections, accountSwitchFields, builtinTasks, prepareBetterGiAccount, servers } from './bettergi-account.ts'
 import { betterGiImporters, betterGiPlanFromLegacy } from './bettergi-importers.ts'
 import { betterGiDomains, betterGiStrategies, domainCatalogFile, strategyWatch } from './bettergi-options.ts'

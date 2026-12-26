@@ -9,7 +9,7 @@ import { NonRetryableError, type RunOptions, type TargetRunOptions } from '@auto
 import type { TargetPlan } from '@auto-mas/plugin-sdk/server/environment'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { inheritsTemplate, textList } from '@auto-mas/plugin-sdk/server/adapters'
-import { optionalText, runObservedProcess, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { optionalText, runObservedProcess, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import {
   accountCredentials, accountServer, ensureSwitchSubscription, overrideFieldKey, rebuildRepositoryIfCheckoutFailed,
   recordSwitchCheckout, scrubSwitchGroup, switchGroupName, switchSettings, writeSwitchGroup,
@@ -246,7 +246,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
           if (processError) throw processError
           if (!success) throw new Error('上游日志未报告完成，请查看上游配置与本次运行日志')
         },
-      }, true)
+      }, { closeOnCompletion: true })
     }
 
     try {
