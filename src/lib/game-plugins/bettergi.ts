@@ -113,6 +113,7 @@ export const bettergi: AdapterSpec & { accountTags: typeof betterGiAccountTags }
   targets: {
     supports: [{ kind: 'pc' }, { kind: 'other', note: '由 BetterGI 按自身配置启动游戏，结束后关闭游戏' }],
     desktopSession: true,
+    games: ['genshin'],
     close: 'always',
     beforeLaunch: closeOtherGames,
   },
