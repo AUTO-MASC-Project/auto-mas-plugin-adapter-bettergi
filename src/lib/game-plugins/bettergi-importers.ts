@@ -83,7 +83,7 @@ export const betterGiImporters = (profileSource: ProfileSource): PlanImporter[] 
   id: 'bettergi.onedragon-weekly',
   label: '从一条龙档案导入每周秘境与地脉花',
   description: '读取 BetterGI 一条龙档案里周一至周日的秘境、队伍、奖励，以及地脉花每天是否运行和当天的类型、地区。'
-    + '不运行地脉花的日子会在本账号跳过的任务里加上自动地脉花。MASC 运行时不再使用档案自带的每周设置。',
+    + '不运行地脉花的日子会在本账号跳过的任务里加上自动地脉花。MASzuran 运行时不再使用档案自带的每周设置。',
   fields: [profileOption('profile', '一条龙档案', 'bettergi.profiles', 'scriptId', true)],
   async read({ script, account, input }) {
     const source = await profileSource(record(script.adapterConfig), input, script.installation)

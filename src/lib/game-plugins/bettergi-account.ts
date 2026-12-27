@@ -137,7 +137,7 @@ export const hasSwitchAccount = (account: Input) => isSealed(account.gameAccount
 /** Reveals the saved switch credentials for a run, or `undefined` when the account does not switch. The host masks them in the run's output. */
 export async function accountCredentials(account: Input, credentials: RunCredentials | undefined) {
   if (!hasSwitchAccount(account)) return undefined
-  if (!credentials) throw new Error('当前宿主版本过旧，无法读取账号保存的登录凭据，请更新 AUTO-MASC')
+  if (!credentials) throw new Error('当前宿主版本过旧，无法读取账号保存的登录凭据，请更新 MASzuran')
   return { gameAccount: await credentials.reveal('gameAccount') ?? '', gamePassword: await credentials.reveal('gamePassword') ?? '' }
 }
 

@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "AUTO-MAS bettergi Cordis component",
+  "description": "MASzuran bettergi Cordis component",
   "mas": {
     "hidden": false,
     "category": "adapter",
