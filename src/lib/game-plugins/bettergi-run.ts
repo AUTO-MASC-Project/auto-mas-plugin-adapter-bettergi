@@ -65,7 +65,7 @@ async function checkDesktop(command: string, signal: AbortSignal) {
   // An older version takes the instance argument for a config group name. A file without version information is let through.
   if (major === 0 && minor > 0 && minor < 63) throw new NonRetryableError(`在桌面分身中运行需要 BetterGI 0.63 以上，当前为 ${major}.${minor}，请先更新 BetterGI`)
   // BetterGI restarts itself with administrator rights, which loses the process this run follows.
-  if (admin !== 1) throw new NonRetryableError('在桌面分身中运行 BetterGI 需要以管理员身份运行 MASzuran')
+  if (admin !== 1) throw new NonRetryableError('在桌面分身中运行 BetterGI 需要以管理员身份运行 MASuzuran')
 }
 
 /** Changes a crashed run left in a BetterGI folder may only be undone while no BetterGI from that folder is running. */
@@ -164,7 +164,7 @@ async function materializeProfile(root: string, base: string, account: Input, ex
   for (const [key, value] of Object.entries(values)) set([key], value)
   if (typeof values.PartyName === 'string' && values.PartyName && values.AutoBossTeamName === undefined) set(['AutoBossTeamName'], values.PartyName)
   // Run control, not an override (docs/contracts/isolation.md §7.1 rule 6), so it is written whatever the account says:
-  // MASzuran plans decide the day (docs/contracts/plans.md §2.1 rule 5): BetterGI's own weekly domain table is off, ley line
+  // MASuzuran plans decide the day (docs/contracts/plans.md §2.1 rule 5): BetterGI's own weekly domain table is off, ley line
   // outcrops run every day (all LeyLineRun* off), and the day's type and region come from the global config the run writes.
   set(['WeeklyDomainEnabled'], false)
   for (const day of oneDragonDays) {
@@ -200,7 +200,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
     const log = options.log
     const report = new RunReport({ emit: event => options.task?.(event), notice: notice => options.notice?.(notice) })
     const session = options.files
-    if (!session) throw new Error('当前 MASzuran 未提供托管文件会话，请升级宿主后再运行 BetterGI')
+    if (!session) throw new Error('当前 MASuzuran 未提供托管文件会话，请升级宿主后再运行 BetterGI')
     const desktop = script.executionTarget === 'desktop-session'
     if (desktop) await checkDesktop(command, options.signal)
     // BetterGI is single-instance: a new launch with arguments is swallowed by a running one.
@@ -275,7 +275,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
       const layer = account.useExecutionLayer !== false && plan.length > 0
       // The weekly tables are no longer read; running without them would run those steps every day with other settings.
       if (layer && usesWeeklyTables(account.executionPlan)) {
-        throw new NonRetryableError('执行计划里还有按星期的秘境或地脉花设置，MASzuran 已不再按星期切换执行计划。'
+        throw new NonRetryableError('执行计划里还有按星期的秘境或地脉花设置，MASuzuran 已不再按星期切换执行计划。'
           + '请在计划表的「导入」中使用「从执行计划导入按星期的秘境与地脉花」生成计划并绑定，再从执行计划中删除这些按星期的设置。')
       }
       let disabled: string[] = []
