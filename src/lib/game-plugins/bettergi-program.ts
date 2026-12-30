@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { hostMirrorPlatform } from '@auto-mas/plugin-sdk/server/mirrorchyan'
 import { fileVersion, releaseUpdater, type InstallationProvider, type InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { assertWindowsProgramIdle, existingPath } from '@auto-mas/plugin-sdk/server/native-program'
@@ -21,7 +22,8 @@ export async function withProgram(config: Input, installation: Folder | undefine
   return { ...config, ...await betterGiProgram(installation) }
 }
 
-const mirrorchyan = { rid: 'BGI' }
+// 同一资源还发布了不带平台的安装器。安装和更新都取主机平台对应的程序压缩包。
+const mirrorchyan = { rid: 'BGI', platform: hostMirrorPlatform() }
 const github = { repository: 'babalae/better-genshin-impact', asset: (name: string) => /^BetterGI_v.+\.7z$/iu.test(name) }
 
 export const betterGiProvider: InstallationProvider = {
