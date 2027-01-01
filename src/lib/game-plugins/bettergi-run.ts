@@ -10,6 +10,7 @@ import type { TargetPlan } from '@auto-mas/plugin-sdk/server/environment'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { inheritsTemplate, textList } from '@auto-mas/plugin-sdk/server/adapters'
 import { closeRunningPrograms, optionalText, runObservedProcess, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
+import { errorText, runLogger, type RunLogger } from '@auto-mas/plugin-sdk/server/logging'
 import {
   accountCredentials, accountServer, ensureSwitchSubscription, overrideFieldKey, rebuildRepositoryIfCheckoutFailed,
   recordSwitchCheckout, scrubSwitchGroup, switchGroupName, switchSettings, writeSwitchGroup,
@@ -110,7 +111,7 @@ export async function closeOtherGames(plan: TargetPlan, options: TargetRunOption
     'exit 0',
   ].join('\n')
   if (!(await powershell(script, { MAS_GAME: target, ...place(desktop) }, options.signal)).trim()) return prepared
-  options.log('运行中的原神客户端与所选游戏配置不一致，已关闭')
+  runLogger(options).info('运行中的原神客户端与所选游戏配置不一致，已关闭')
   await new Promise(resolve => setTimeout(resolve, 1500))
   return prepared
 }
@@ -140,7 +141,7 @@ function profileOnlyOverrides(account: Input, disabled: readonly string[]) {
 }
 
 /** Writes a per-run copy of the chosen profile with the account's overrides, so the shared profile is never touched. */
-async function materializeProfile(root: string, base: string, account: Input, excluded: ReadonlySet<string>, log: (line: string) => void, session: ManagedFiles) {
+async function materializeProfile(root: string, base: string, account: Input, excluded: ReadonlySet<string>, logger: RunLogger, session: ManagedFiles) {
   const directory = join(root, 'User', 'OneDragon')
   for (const file of await readdir(directory).catch(() => [] as string[])) {
     if (!/^MAS临时-[0-9a-f]{8}\.json$/u.test(file)) continue
@@ -177,7 +178,7 @@ async function materializeProfile(root: string, base: string, account: Input, ex
   await writeFile(file, bom + text, 'utf8')
   const queue = readBetterGiQueue(bom + text, `${name}.json`)
   const taskNames = queue.tasks.filter(task => task.enabled).map(task => task.name)
-  if (excluded.size) log(`本账号一条龙已排除：${[...excluded].join('、')}`)
+  if (excluded.size) logger.info(`本账号一条龙已排除：${[...excluded].join('、')}`)
   return { name, taskNames }
 }
 
@@ -197,15 +198,16 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
     const { command, installRoot: root } = await betterGiProgram(script.installation)
     const config: Input = { ...script.adapterConfig as Input ?? {}, command, installRoot: root }
     const account = script.accountConfig as Input ?? {}
-    const log = options.log
+    const logger = runLogger(options)
     const report = new RunReport({ emit: event => options.task?.(event), notice: notice => options.notice?.(notice) })
     const session = options.files
     if (!session) throw new Error('当前 MASuzuran 未提供托管文件会话，请升级宿主后再运行 BetterGI')
     const desktop = script.executionTarget === 'desktop-session'
     if (desktop) await checkDesktop(command, options.signal)
     // BetterGI is single-instance: a new launch with arguments is swallowed by a running one.
-    const closeBetterGi = (signal = options.signal, line = log) => closeRunningPrograms([command], { signal, log: line, executionTarget: script.executionTarget })
-    const closeQuietly = () => closeBetterGi(new AbortController().signal, () => {}).catch(() => undefined)
+    const closeBetterGi = () => closeRunningPrograms([command], { signal: options.signal, logger, executionTarget: script.executionTarget })
+    const closeQuietly = () => closeRunningPrograms([command], { signal: new AbortController().signal, executionTarget: script.executionTarget })
+      .catch(error => logger.warn(`关闭 BetterGI 失败，它可能还在运行：${errorText(error)}`))
     // Before the first change to its configuration, which a running BetterGI would write back on exit.
     await closeBetterGi()
     let outcome: 'success' | 'error' | 'cancelled' = 'success'
@@ -244,7 +246,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
           let present = await ensureSwitchSubscription(root, false, session)
           if (!present) present = await ensureSwitchSubscription(root, true, session)
           await closeBetterGi()
-          if (!present && await rebuildRepositoryIfCheckoutFailed(root, script.id)) log('切换账号脚本上一轮仍未检出，已清理本地脚本仓库，由 BetterGI 启动时重建')
+          if (!present && await rebuildRepositoryIfCheckoutFailed(root, script.id)) logger.info('切换账号脚本上一轮仍未检出，已清理本地脚本仓库，由 BetterGI 启动时重建')
           await writeSwitchGroup(root, switchSettings(credentials.gameAccount, credentials.gamePassword, accountServer(account), optionalText(account, 'uid')), session)
           const timeout = AbortSignal.timeout(switchTimeoutMs)
           try {
@@ -255,8 +257,8 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
             throw error
           } finally {
             await closeQuietly()
-            await scrubSwitchGroup(root).catch(() => undefined)
-            await recordSwitchCheckout(root, script.id).catch(() => undefined)
+            await scrubSwitchGroup(root).catch(error => logger.warn(`清除切换账号配置组中的登录信息失败：${errorText(error)}`))
+            await recordSwitchCheckout(root, script.id).catch(error => logger.debug(`记录切换账号脚本的检出状态失败：${errorText(error)}`))
           }
           report.action('switch-account', '切换账号', 'completed')
         } catch (error) {
@@ -285,7 +287,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
       if (layer) for (const step of plan) { const base = baseTask(step.name); if (base) excluded.add(base) }
       if (!useProfile) {
         const ignored = profileOnlyOverrides(account, disabled)
-        if (ignored.length) log(`配置组模式不使用一条龙档案，以下覆盖项本次不生效：${ignored.join('、')}`)
+        if (ignored.length) logger.warn(`配置组模式不使用一条龙档案，以下覆盖项本次不生效：${ignored.join('、')}`)
       }
       // The global config below is read by BetterGI's tasks in both modes (config group scripts dispatch the same tasks),
       // so these overrides are written for profiles and config groups alike.
@@ -298,7 +300,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
       for (const [key, value] of Object.entries(leyLine)) if (value) leaves.push([['autoLeyLineOutcropConfig', key], value])
       if (strategy && await strategyExists(root, strategy)) {
         for (const keys of [['autoFightConfig', 'strategyName'], ['autoLeyLineOutcropConfig', 'fightConfig', 'strategyName'], ['autoStygianOnslaughtConfig', 'strategyName'], ['autoBossConfig', 'strategyName']]) leaves.push([keys, strategy])
-      } else if (strategy) log(`战斗策略“${strategy}”在 BetterGI 的 User/AutoFight 中不可用，已忽略`)
+      } else if (strategy) logger.warn(`战斗策略“${strategy}”在 BetterGI 的 User/AutoFight 中不可用，已忽略`)
       await session.patch(join(root, 'User', 'config.json'), leaves)
 
       if (layer) {
@@ -310,11 +312,11 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
         }
         if (account.useTeams === true) {
           const matched = applyTeams(steps, parseTeams(account.teams))
-          if (matched) log(`队伍配置表已为 ${matched} 个战斗步骤选定队伍`)
+          if (matched) logger.info(`队伍配置表已为 ${matched} 个战斗步骤选定队伍`)
         }
         if (steps.length) {
           const invalid = await normalizeStrategies(root, steps, strategy)
-          if (invalid.length) log(`以下战斗策略不可用，已改用通用策略：${invalid.join('、')}`)
+          if (invalid.length) logger.warn(`以下战斗策略不可用，已改用通用策略：${invalid.join('、')}`)
           const strategyPath = strategy && strategy !== builtinStrategy ? await resolveStrategyPath(root, strategy) ?? '' : ''
           await installExecutionLayer(root, steps, strategyPath, session)
           report.setPhase('execution')
@@ -330,7 +332,7 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
             const message = error instanceof Error ? error.message : String(error)
             report.action('execution-layer', '战斗执行层', 'failed', message)
             extra = `战斗执行层失败：${message}`
-            log(`${extra}，继续执行一条龙日常`)
+            logger.warn(`${extra}，继续执行一条龙日常`)
           } finally { await closeQuietly() }
         }
       }
@@ -341,17 +343,20 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
       if (useProfile) {
         if (!profile) throw new Error('请填写一条龙配置名称')
         // Always a per-run copy: it switches off BetterGI's own weekly plan besides applying the account's overrides.
-        const temporary = await materializeProfile(root, profile, account, excluded, log, session)
+        const temporary = await materializeProfile(root, profile, account, excluded, logger, session)
         // BetterGI saves the profile it starts as the selected one; the session puts the user's choice back.
         await session.patch(join(root, 'User', 'config.json'), [[['selectedOneDragonFlowConfigName'], temporary.name]])
         launchAccount = { ...account, profile: temporary.name }
         tasks = temporary.taskNames
       }
       if (tasks && !tasks.length) {
-        log('一条龙没有启用的任务，已跳过启动 BetterGI')
+        logger.warn('一条龙没有启用的任务，已跳过启动 BetterGI')
       } else {
         const launch = await dragon(config, launchAccount)
-        if (tasks) report.setTaskNames(tasks)
+        if (tasks) {
+          report.setTaskNames(tasks)
+          logger.debug(`一条龙任务：${tasks.join('、')}`)
+        }
         await closeBetterGi()
         await phase(launch.args, { success: launch.logs.success, failure: launch.logs.failure ?? hardFailure })
       }
@@ -363,12 +368,12 @@ export function betterGiRunner(dragon: DragonLaunch): Adapter {
       await closeQuietly()
       // Without a selected game profile BetterGI started the game itself and the host closes nothing (docs/contracts/targets.md §2.10),
       // so the game is closed here, as the original did by default. With a profile the host applies the close policy.
-      if (options.target?.kind !== 'pc') await closeGames(desktop, quiet).catch(() => undefined)
+      if (options.target?.kind !== 'pc') await closeGames(desktop, quiet).catch(error => logger.warn(`关闭原神失败：${errorText(error)}`))
       // BetterGI has exited here, so the host can safely undo this run's configuration changes once the run returns.
       try {
         const result = report.result(outcome, extra)
         if (result) options.result?.(result)
-      } catch { /* an invalid report must not mask the run result */ }
+      } catch (error) { logger.warn(`BetterGI 结果无法上报：${errorText(error)}`) }
     }
   }
 }
